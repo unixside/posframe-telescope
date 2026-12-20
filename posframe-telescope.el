@@ -816,6 +816,18 @@ When LINE is a positive integer, highlight and center that line."
           (goto-char start)))
       (posframe-telescope--update-counter))))
 
+(defun posframe-telescope--focus-parent-frame (frame)
+  "Restore input focus to parent FRAME.
+On PGTK, `select-frame-set-input-focus' only presents the outer GTK
+window and does not move widget focus away from a hidden child frame.
+Calling `x-focus-frame' with NOACTIVATE non-nil grabs the parent
+frame's GTK widget instead."
+  (when (frame-live-p frame)
+    (ignore-errors (select-frame-set-input-focus frame))
+    (when (and (featurep 'pgtk) (fboundp 'x-focus-frame))
+      (ignore-errors (x-focus-frame frame t)))
+    (ignore-errors (raise-frame frame))))
+
 (defun posframe-telescope--close ()
   "Tear down posframes, timers, and hooks for the active session."
   (let ((session posframe-telescope--session))
@@ -828,19 +840,25 @@ When LINE is a positive integer, highlight and center that line."
       (delete-overlay (posframe-telescope--session-counter-overlay session)))
     (when (and session (overlayp (posframe-telescope--session-preview-overlay session)))
       (delete-overlay (posframe-telescope--session-preview-overlay session)))
-    (dolist (buf-name (list posframe-telescope--buffer-input
-                            posframe-telescope--buffer-completions
-                            posframe-telescope--buffer-preview))
-      (when (get-buffer buf-name)
-        (ignore-errors (posframe-hide buf-name))))
-    (when session
-      (setf (posframe-telescope--session-active-p session) nil)
-      (let ((parent-frame (posframe-telescope--session-parent-frame session))
-            (parent-window (posframe-telescope--session-parent-window session)))
-        (when (frame-live-p parent-frame)
-          (ignore-errors (select-frame-set-input-focus parent-frame)))
-        (when (window-live-p parent-window)
-          (ignore-errors (select-window parent-window)))))
+    (let ((parent-frame (and session
+                             (posframe-telescope--session-parent-frame session)))
+          (parent-window (and session
+                              (posframe-telescope--session-parent-window session))))
+      (when session
+        (setf (posframe-telescope--session-active-p session) nil))
+      ;; Select the parent frame/window before tearing down the child frames.
+      (when (window-live-p parent-window)
+        (ignore-errors (select-window parent-window)))
+      (posframe-telescope--focus-parent-frame parent-frame)
+      ;; Delete rather than hide the posframe frames: on PGTK/Wayland
+      ;; hiding a focused child frame leaves the parent without focus,
+      ;; while deleting it transfers focus back (Emacs bug#81260).
+      (dolist (buf-name (list posframe-telescope--buffer-input
+                              posframe-telescope--buffer-completions
+                              posframe-telescope--buffer-preview))
+        (when (get-buffer buf-name)
+          (ignore-errors (posframe-delete-frame buf-name))))
+      (posframe-telescope--focus-parent-frame parent-frame))
     (setq posframe-telescope--session nil)))
 
 (defun posframe-telescope--input-show (prompt completions-func cmd &optional preview-func)
