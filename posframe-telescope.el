@@ -116,7 +116,7 @@ inherits from the `fringe' face."
 ;;; Faces
 
 (defface posframe-telescope-background
-  '((t :inherit fringe))
+  '((t :inherit default))
   "Face whose background color is used for the picker posframes."
   :group 'posframe-telescope-faces)
 
@@ -126,7 +126,7 @@ inherits from the `fringe' face."
   :group 'posframe-telescope-faces)
 
 (defface posframe-telescope-border
-  '((t :inherit shadow))
+  '((t :inherit default))
   "Face whose foreground color is used for posframe borders."
   :group 'posframe-telescope-faces)
 
@@ -647,10 +647,10 @@ Return the created or reused child frame."
                           :completions))
          (buf (get-buffer-create posframe-telescope--buffer-completions)))
     (with-current-buffer buf
-      (setq-local mode-line-format nil)
-      (setq-local header-line-format nil)
-      (setq-local truncate-lines t)
-      (setq-local cursor-type nil))
+      (setq-local mode-line-format nil
+                  header-line-format nil
+                  truncate-lines t
+                  cursor-type nil))
     (posframe-telescope--show-pane
      buf geom (posframe-telescope--session-parent-frame session) nil)
     (posframe-telescope--completions-update)))
@@ -662,9 +662,9 @@ Return the created or reused child frame."
                           :preview))
          (buf (get-buffer-create posframe-telescope--buffer-preview)))
     (with-current-buffer buf
-      (setq-local mode-line-format nil)
-      (setq-local header-line-format nil)
-      (setq-local cursor-type nil))
+      (setq-local mode-line-format nil
+                  header-line-format nil
+                  cursor-type nil))
     (posframe-telescope--show-pane
      buf geom (posframe-telescope--session-parent-frame session) nil)
     (posframe-telescope--refresh-preview-now)))
@@ -866,7 +866,7 @@ frame's GTK widget instead."
 COMPLETIONS-FUNC is either a function returning a list of candidate strings
 or a list directly.  CMD is called with the selected candidate on acceptance.
 Optional PREVIEW-FUNC receives the selected candidate and returns
-\(CONTENT MODE &optional LINE)."
+\(CONTENT MODE &optional LINE\)."
   (when posframe-telescope--session
     (posframe-telescope--close))
   (let* ((parent-frame (selected-frame))
@@ -891,8 +891,8 @@ Optional PREVIEW-FUNC receives the selected candidate and returns
          (input-buf (get-buffer-create posframe-telescope--buffer-input))
          (input-geom (plist-get layout :input))
          selected aborted)
-    (setq posframe-telescope--session session)
-    (setq posframe-telescope--completions-list candidates)
+    (setq posframe-telescope--session session
+          posframe-telescope--completions-list candidates)
     (with-current-buffer input-buf
       (let ((inhibit-read-only t))
         (erase-buffer)

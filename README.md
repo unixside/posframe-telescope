@@ -1,0 +1,175 @@
+# posframe-telescope
+
+A Telescope-inspired fuzzy picker for Emacs built on top of
+[`posframe`](https://github.com/tumashu/posframe).
+
+It displays three coordinated floating child frames centered over the parent
+frame:
+
+- an input prompt,
+- a filtered candidate list,
+- and a live preview pane.
+
+The picker supports fuzzy matching, multi-token queries, smart-case matching,
+and previews for files, buffers, variables, functions, faces, and buffer lines.
+
+## Requirements
+
+- Emacs 28.1 or newer
+- [`posframe`](https://github.com/tumashu/posframe) 1.4.0 or newer
+- A graphical Emacs build with multi-frame support
+
+## Installation
+
+Clone the repository and add it to your `load-path`:
+
+```elisp
+(add-to-list 'load-path "/path/to/posframe-telescope")
+(require 'posframe-telescope)
+```
+
+Or with `use-package`:
+
+```elisp
+(use-package posframe-telescope
+  :load-path "/path/to/posframe-telescope"
+  :commands (posframe-telescope-mode
+             posframe-telescope-find-file
+             posframe-telescope-recent-files
+             posframe-telescope-switch-to-buffer
+             posframe-telescope-describe-variable
+             posframe-telescope-describe-function
+             posframe-telescope-describe-face
+             posframe-telescope-goto-line)
+  :config
+  (posframe-telescope-mode 1))
+```
+
+## Quick start
+
+Enable the global minor mode to remap several standard Emacs commands to their
+`posframe-telescope` counterparts:
+
+```elisp
+(posframe-telescope-mode 1)
+```
+
+With the mode enabled, `find-file`, `switch-to-buffer`, `recentf-open`, and the
+describe/goto-line commands open the floating picker instead of their standard
+UI.
+
+You can also invoke any command directly, even without enabling the mode.
+
+## Commands
+
+| Command | Description |
+| --- | --- |
+| `posframe-telescope-find-file` | Find and open a file or directory recursively from the current directory (or project root). Selecting a directory reopens the picker inside it. |
+| `posframe-telescope-recent-files` | Open a recently visited file from `recentf-list`. |
+| `posframe-telescope-switch-to-buffer` | Switch to an open buffer with a live preview. |
+| `posframe-telescope-describe-variable` | Browse and describe Emacs variables with a live preview. |
+| `posframe-telescope-describe-function` | Browse and describe Emacs functions with a live preview. |
+| `posframe-telescope-describe-face` | Browse and describe faces with a sample preview. |
+| `posframe-telescope-goto-line` | Jump to a line in the current buffer with a live preview. |
+
+### Minor mode remappings
+
+When `posframe-telescope-mode` is active:
+
+| Standard command | Remapped to |
+| --- | --- |
+| `find-file` | `posframe-telescope-find-file` |
+| `recentf-open-files` / `recentf-open` | `posframe-telescope-recent-files` |
+| `switch-to-buffer` | `posframe-telescope-switch-to-buffer` |
+| `describe-variable` | `posframe-telescope-describe-variable` |
+| `describe-function` | `posframe-telescope-describe-function` |
+| `describe-face` | `posframe-telescope-describe-face` |
+| `goto-line` | `posframe-telescope-goto-line` |
+
+## Keybindings
+
+| Key | Action |
+| --- | --- |
+| `C-n`, `<down>` | Select next candidate |
+| `C-p`, `<up>` | Select previous candidate |
+| `RET`, `<return>` | Accept the selected candidate |
+| `C-g`, `ESC ESC ESC` | Abort and close the picker |
+| `M-n`, `C-v` | Scroll the preview pane down |
+| `M-p`, `M-v` | Scroll the preview pane up |
+| `C-a`, `<home>` | Move point to the start of the query |
+| `TAB`, `<tab>` | Replace the query with the selected candidate |
+
+## Matching and ranking
+
+- Queries are matched against candidate paths/names using fuzzy matching.
+- Multi-token queries match tokens in any order.
+- Matching is smart-case: lowercase queries ignore case, while queries
+  containing uppercase characters are case-sensitive.
+- Exact and substring matches are ranked above scattered fuzzy matches.
+
+File discovery skips hidden directories and directories matching
+`posframe-telescope-ignore-patterns` (`.git`, `node_modules`, and `__pycache__`
+by default).
+
+## Preview pane
+
+The preview pane updates automatically as you type or move through candidates:
+
+- **Files**: syntax-highlighted text previews, with binary file detection and a
+  size limit controlled by `posframe-telescope-preview-max-bytes`.
+- **Buffers**: a preview of the buffer contents.
+- **Variables and functions**: documentation and current values/definitions.
+- **Faces**: a visual sample of the face.
+- **Goto line**: the target buffer with the selected line highlighted.
+
+## Customization
+
+All options are available through `M-x customize-group RET posframe-telescope
+RET`.
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `posframe-telescope-width-ratio` | `0.85` | Fraction of the parent frame width occupied by the picker. |
+| `posframe-telescope-height-ratio` | `0.80` | Fraction of the parent frame height occupied by the picker. |
+| `posframe-telescope-preview-ratio` | `0.55` | Fraction of the picker width reserved for the preview pane. |
+| `posframe-telescope-prompt-position` | `bottom` | Place the input pane at the `bottom` (Telescope default) or `top`. |
+| `posframe-telescope-border-width` | `1` | Border width in pixels for each picker posframe. |
+| `posframe-telescope-background-color` | `nil` | Background color for the posframes; `nil` uses the `posframe-telescope-background` face. |
+| `posframe-telescope-gap` | `8` | Gap in pixels between adjacent picker posframes. |
+| `posframe-telescope-max-displayed-candidates` | `200` | Maximum number of candidate lines rendered in the completions pane. |
+| `posframe-telescope-preview-max-bytes` | `102400` | Maximum number of bytes loaded into the file preview buffer. |
+| `posframe-telescope-preview-debounce` | `0.05` | Delay in seconds before refreshing the preview. |
+| `posframe-telescope-ignore-patterns` | `("/\\.git/" "/node_modules/" "/__pycache__/")` | Regexps matching directories excluded from file search. |
+| `posframe-telescope-use-project-root` | `nil` | When non-nil, `posframe-telescope-find-file` starts from the project root. |
+
+### Faces
+
+- `posframe-telescope-background`
+- `posframe-telescope-prompt`
+- `posframe-telescope-border`
+- `posframe-telescope-selection`
+- `posframe-telescope-match`
+- `posframe-telescope-counter`
+- `posframe-telescope-preview-highlight`
+
+## Notes on PGTK/Wayland
+
+On Emacs built with PGTK and running under Wayland, hiding a focused child
+frame can leave the parent frame without input focus. `posframe-telescope`
+therefore deletes its posframe frames when closing the picker and recreates
+them on the next invocation, which allows Emacs to transfer focus back to the
+parent frame reliably.
+
+## Running tests
+
+The repository includes ERT tests for the non-GUI components. With `posframe`
+available on your `load-path`:
+
+```sh
+emacs -Q --batch -L . -L /path/to/posframe \
+  -l posframe-telescope-test.el \
+  -f ert-run-tests-batch-and-exit
+```
+
+If `posframe` is installed via `package.el` or `straight.el`, use its directory
+as the second `-L` path. All 11 tests should pass.
