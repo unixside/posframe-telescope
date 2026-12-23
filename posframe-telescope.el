@@ -175,6 +175,7 @@ inherits from the `fringe' face."
   (index 0)
   (scroll-offset 0)
   completions-fn
+  rank-fn
   preview-fn
   action-fn
   parent-frame
@@ -182,6 +183,8 @@ inherits from the `fringe' face."
   parent-buffer
   preview-timer
   layout
+  omit-completions-p
+  preview-line-numbers-p
   active-p
   result
   aborted-p
@@ -429,11 +432,13 @@ Prefers `posframe-telescope-background-color', then the background of
        (face-attribute 'default :background nil t))
       "gray20"))
 
-(defun posframe-telescope--compute-layout (&optional parent-frame)
-  "Compute exact pixel and character geometry for the three posframes.
+(defun posframe-telescope--compute-layout (&optional parent-frame omit-completions)
+  "Compute exact pixel and character geometry for the picker posframes.
 Calculations are relative to PARENT-FRAME (defaulting to the selected frame).
-The left column (`input' + gap + `completions') and `preview' share exact
-outer top, bottom, and combined rectangular bounds."
+When OMIT-COMPLETIONS is non-nil, return only `:input' and `:preview'
+panes stacked vertically across the full picker width.  Otherwise return
+three posframes where the left column (`input' + gap + `completions') and
+`preview' share exact outer top, bottom, and combined rectangular bounds."
   (let* ((frame (or parent-frame (selected-frame)))
          (parent-w (max 640 (or (frame-pixel-width frame) 800)))
          (parent-h (max 320 (or (frame-pixel-height frame) 600)))
@@ -451,63 +456,100 @@ outer top, bottom, and combined rectangular bounds."
          (total-h (min parent-h
                        (max (* 10 char-h)
                             (floor (* parent-h posframe-telescope-height-ratio)))))
-         (min-pane-w (+ (* 20 char-w) horiz-chrome))
-         (preview-w-px (max min-pane-w
-                            (floor (* (- total-w gap)
-                                      posframe-telescope-preview-ratio))))
-         (left-w-px (max min-pane-w (- total-w gap preview-w-px)))
-         (preview-w-px (max min-pane-w (- total-w gap left-w-px)))
-         (combined-w (+ left-w-px gap preview-w-px))
-         (left-text-w (max char-w (- left-w-px horiz-chrome)))
-         (preview-text-w (max char-w (- preview-w-px horiz-chrome)))
-         (left-w-chars (max 18 (/ left-text-w char-w)))
-         (preview-w-chars (max 18 (/ preview-text-w char-w)))
-         (input-h-chars 1)
-         (input-text-h (* input-h-chars char-h))
-         (input-outer-h (+ input-text-h vert-chrome))
-         (comp-target-outer-h (max (+ (* 3 char-h) vert-chrome)
-                                   (- total-h input-outer-h gap)))
-         (comp-h-chars (max 3 (/ (- comp-target-outer-h vert-chrome) char-h)))
-         (comp-text-h (* comp-h-chars char-h))
-         (comp-outer-h (+ comp-text-h vert-chrome))
-         (preview-outer-h (+ input-outer-h gap comp-outer-h))
-         (preview-text-h (max char-h (- preview-outer-h vert-chrome)))
-         (preview-h-chars (max 4 (/ preview-text-h char-h)))
-         (origin-x (max 0 (/ (- parent-w combined-w) 2)))
-         (origin-y (max 0 (/ (- parent-h preview-outer-h) 2)))
-         (prompt-bottom (eq posframe-telescope-prompt-position 'bottom))
-         (comp-y (if prompt-bottom
-                     origin-y
-                   (+ origin-y input-outer-h gap)))
-         (input-y (if prompt-bottom
-                      (+ origin-y comp-outer-h gap)
-                    origin-y))
-         (preview-x (+ origin-x left-w-px gap)))
-    (list
-     :input (list :x origin-x
-                  :y input-y
-                  :width left-w-chars
-                  :height input-h-chars
-                  :text-width left-text-w
-                  :text-height input-text-h
-                  :pixel-width left-w-px
-                  :pixel-height input-outer-h)
-     :completions (list :x origin-x
-                        :y comp-y
-                        :width left-w-chars
-                        :height comp-h-chars
-                        :text-width left-text-w
-                        :text-height comp-text-h
-                        :pixel-width left-w-px
-                        :pixel-height comp-outer-h)
-     :preview (list :x preview-x
-                    :y origin-y
-                    :width preview-w-chars
-                    :height preview-h-chars
-                    :text-width preview-text-w
-                    :text-height preview-text-h
-                    :pixel-width preview-w-px
-                    :pixel-height preview-outer-h))))
+         (prompt-bottom (eq posframe-telescope-prompt-position 'bottom)))
+    (if omit-completions
+        (let* ((pane-w-px total-w)
+               (pane-text-w (max char-w (- pane-w-px horiz-chrome)))
+               (pane-w-chars (max 18 (/ pane-text-w char-w)))
+               (input-h-chars 1)
+               (input-text-h (* input-h-chars char-h))
+               (input-outer-h (+ input-text-h vert-chrome))
+               (preview-outer-h (max (+ (* 4 char-h) vert-chrome)
+                                     (- total-h input-outer-h gap)))
+               (preview-text-h (max char-h (- preview-outer-h vert-chrome)))
+               (preview-h-chars (max 4 (/ preview-text-h char-h)))
+               (combined-h (+ input-outer-h gap preview-outer-h))
+               (origin-x (max 0 (/ (- parent-w pane-w-px) 2)))
+               (origin-y (max 0 (/ (- parent-h combined-h) 2)))
+               (preview-y (if prompt-bottom
+                              origin-y
+                            (+ origin-y input-outer-h gap)))
+               (input-y (if prompt-bottom
+                            (+ origin-y preview-outer-h gap)
+                          origin-y)))
+          (list
+           :input (list :x origin-x
+                        :y input-y
+                        :width pane-w-chars
+                        :height input-h-chars
+                        :text-width pane-text-w
+                        :text-height input-text-h
+                        :pixel-width pane-w-px
+                        :pixel-height input-outer-h)
+           :preview (list :x origin-x
+                          :y preview-y
+                          :width pane-w-chars
+                          :height preview-h-chars
+                          :text-width pane-text-w
+                          :text-height preview-text-h
+                          :pixel-width pane-w-px
+                          :pixel-height preview-outer-h)))
+      (let* ((min-pane-w (+ (* 20 char-w) horiz-chrome))
+             (preview-w-px (max min-pane-w
+                                (floor (* (- total-w gap)
+                                          posframe-telescope-preview-ratio))))
+             (left-w-px (max min-pane-w (- total-w gap preview-w-px)))
+             (preview-w-px (max min-pane-w (- total-w gap left-w-px)))
+             (combined-w (+ left-w-px gap preview-w-px))
+             (left-text-w (max char-w (- left-w-px horiz-chrome)))
+             (preview-text-w (max char-w (- preview-w-px horiz-chrome)))
+             (left-w-chars (max 18 (/ left-text-w char-w)))
+             (preview-w-chars (max 18 (/ preview-text-w char-w)))
+             (input-h-chars 1)
+             (input-text-h (* input-h-chars char-h))
+             (input-outer-h (+ input-text-h vert-chrome))
+             (comp-target-outer-h (max (+ (* 3 char-h) vert-chrome)
+                                       (- total-h input-outer-h gap)))
+             (comp-h-chars (max 3 (/ (- comp-target-outer-h vert-chrome) char-h)))
+             (comp-text-h (* comp-h-chars char-h))
+             (comp-outer-h (+ comp-text-h vert-chrome))
+             (preview-outer-h (+ input-outer-h gap comp-outer-h))
+             (preview-text-h (max char-h (- preview-outer-h vert-chrome)))
+             (preview-h-chars (max 4 (/ preview-text-h char-h)))
+             (origin-x (max 0 (/ (- parent-w combined-w) 2)))
+             (origin-y (max 0 (/ (- parent-h preview-outer-h) 2)))
+             (comp-y (if prompt-bottom
+                         origin-y
+                       (+ origin-y input-outer-h gap)))
+             (input-y (if prompt-bottom
+                          (+ origin-y comp-outer-h gap)
+                        origin-y))
+             (preview-x (+ origin-x left-w-px gap)))
+        (list
+         :input (list :x origin-x
+                      :y input-y
+                      :width left-w-chars
+                      :height input-h-chars
+                      :text-width left-text-w
+                      :text-height input-text-h
+                      :pixel-width left-w-px
+                      :pixel-height input-outer-h)
+         :completions (list :x origin-x
+                            :y comp-y
+                            :width left-w-chars
+                            :height comp-h-chars
+                            :text-width left-text-w
+                            :text-height comp-text-h
+                            :pixel-width left-w-px
+                            :pixel-height comp-outer-h)
+         :preview (list :x preview-x
+                        :y origin-y
+                        :width preview-w-chars
+                        :height preview-h-chars
+                        :text-width preview-text-w
+                        :text-height preview-text-h
+                        :pixel-width preview-w-px
+                        :pixel-height preview-outer-h))))))
 
 (defun posframe-telescope--make-poshandler (x y)
   "Return a posframe poshandler that places a child frame at (X . Y)."
@@ -670,63 +712,72 @@ Return the created or reused child frame."
     (posframe-telescope--refresh-preview-now)))
 
 (defun posframe-telescope--completions-update ()
-  "Re-filter candidates and refresh the completions posframe buffer."
+  "Re-filter candidates and refresh the completions posframe buffer.
+When the active session omits the completions pane, only update the
+ranking and input counter."
   (let ((session posframe-telescope--session))
     (when session
       (let* ((query (posframe-telescope--current-query))
              (query-changed (not (equal query
                                         (posframe-telescope--session-last-query session)))))
         (when query-changed
-          (let* ((ranked (posframe-telescope--rank-candidates
-                          query
-                          (posframe-telescope--session-candidates session))))
+          (let* ((rank-fn (posframe-telescope--session-rank-fn session))
+                 (ranked (if (functionp rank-fn)
+                             (funcall rank-fn
+                                      query
+                                      (posframe-telescope--session-candidates session))
+                           (posframe-telescope--rank-candidates
+                            query
+                            (posframe-telescope--session-candidates session)))))
             (setf (posframe-telescope--session-last-query session) query)
             (setf (posframe-telescope--session-ranked session) ranked)
             (setq posframe-telescope--completions-list (mapcar #'car ranked))
             (setf (posframe-telescope--session-index session) 0)
             (setf (posframe-telescope--session-scroll-offset session) 0))))
-      (posframe-telescope--adjust-scroll session)
-      (let* ((buf (get-buffer-create posframe-telescope--buffer-completions))
-             (ranked (posframe-telescope--session-ranked session))
-             (count (length ranked))
-             (idx (posframe-telescope--session-index session))
-             (offset (posframe-telescope--session-scroll-offset session))
-             (comp-geom (plist-get (posframe-telescope--session-layout session)
-                                   :completions))
-             (height (max 1 (or (plist-get comp-geom :height) 10)))
-             (limit (min count
-                         (+ offset (max height posframe-telescope-max-displayed-candidates))))
-             (slice (if (> count 0)
-                        (seq-subseq ranked offset (min limit (+ offset height)))
-                      nil))
-             (inhibit-read-only t))
-        (with-current-buffer buf
-          (erase-buffer)
-          (if (null slice)
-              (insert (propertize "  No matches" 'face 'shadow))
-            (let ((row 0))
-              (dolist (entry slice)
-                (let* ((abs-idx (+ offset row))
-                       (selected-p (= abs-idx idx))
-                       (prefix (if selected-p
-                                   (propertize "> " 'face 'posframe-telescope-prompt)
-                                 "  "))
-                       (line (posframe-telescope--propertize-candidate
-                              (car entry) (cdr entry) selected-p)))
-                  (when selected-p
-                    (add-face-text-property
-                     0 (length prefix) 'posframe-telescope-selection nil prefix))
-                  (insert prefix line "\n")
-                  (setq row (1+ row))))))
-          (goto-char (point-min)))
-        (let ((win (get-buffer-window buf t)))
-          (when (window-live-p win)
-            (set-window-start win 1))))
+      (unless (posframe-telescope--session-omit-completions-p session)
+        (posframe-telescope--adjust-scroll session)
+        (let* ((buf (get-buffer-create posframe-telescope--buffer-completions))
+               (ranked (posframe-telescope--session-ranked session))
+               (count (length ranked))
+               (idx (posframe-telescope--session-index session))
+               (offset (posframe-telescope--session-scroll-offset session))
+               (comp-geom (plist-get (posframe-telescope--session-layout session)
+                                     :completions))
+               (height (max 1 (or (plist-get comp-geom :height) 10)))
+               (limit (min count
+                           (+ offset (max height posframe-telescope-max-displayed-candidates))))
+               (slice (if (> count 0)
+                          (seq-subseq ranked offset (min limit (+ offset height)))
+                        nil))
+               (inhibit-read-only t))
+          (with-current-buffer buf
+            (erase-buffer)
+            (if (null slice)
+                (insert (propertize "  No matches" 'face 'shadow))
+              (let ((row 0))
+                (dolist (entry slice)
+                  (let* ((abs-idx (+ offset row))
+                         (selected-p (= abs-idx idx))
+                         (prefix (if selected-p
+                                     (propertize "> " 'face 'posframe-telescope-prompt)
+                                   "  "))
+                         (line (posframe-telescope--propertize-candidate
+                                (car entry) (cdr entry) selected-p)))
+                    (when selected-p
+                      (add-face-text-property
+                       0 (length prefix) 'posframe-telescope-selection nil prefix))
+                    (insert prefix line "\n")
+                    (setq row (1+ row))))))
+            (goto-char (point-min)))
+          (let ((win (get-buffer-window buf t)))
+            (when (window-live-p win)
+              (set-window-start win 1)))))
       (posframe-telescope--update-counter))))
 
 (defun posframe-telescope--preview-update (content mode &optional line)
   "Display CONTENT in the preview posframe using major MODE.
-When LINE is a positive integer, highlight and center that line."
+When LINE is a positive integer, highlight and center that line.
+Line numbers are shown when the active session enables them."
   (let* ((session posframe-telescope--session)
          (buf (get-buffer-create posframe-telescope--buffer-preview))
          (inhibit-read-only t))
@@ -746,6 +797,11 @@ When LINE is a positive integer, highlight and center that line."
               (when (<= (buffer-size) posframe-telescope-preview-max-bytes)
                 (font-lock-ensure)))
           (error nil)))
+      ;; Major modes reset local variables, so set this after calling MODE.
+      (setq-local display-line-numbers
+                  (and session
+                       (posframe-telescope--session-preview-line-numbers-p session)
+                       t))
       (let ((target-pos (point-min)))
         (when (and (integerp line) (> line 0))
           (goto-char (point-min))
@@ -861,18 +917,25 @@ frame's GTK widget instead."
       (posframe-telescope--focus-parent-frame parent-frame))
     (setq posframe-telescope--session nil)))
 
-(defun posframe-telescope--input-show (prompt completions-func cmd &optional preview-func)
-  "Show the three-pane picker with PROMPT, COMPLETIONS-FUNC, and CMD.
+(defun posframe-telescope--input-show
+    (prompt completions-func cmd &optional preview-func
+            omit-completions preview-line-numbers-p rank-func)
+  "Show the picker with PROMPT, COMPLETIONS-FUNC, and CMD.
 COMPLETIONS-FUNC is either a function returning a list of candidate strings
 or a list directly.  CMD is called with the selected candidate on acceptance.
 Optional PREVIEW-FUNC receives the selected candidate and returns
-\(CONTENT MODE &optional LINE\)."
+\(CONTENT MODE &optional LINE\).
+When OMIT-COMPLETIONS is non-nil, show only the input and preview panes.
+When PREVIEW-LINE-NUMBERS-P is non-nil, show line numbers in the preview.
+Optional RANK-FUNC replaces `posframe-telescope--rank-candidates' when
+non-nil; it receives QUERY and the candidate list and returns ranked
+\(CANDIDATE . POSITIONS) entries."
   (when posframe-telescope--session
     (posframe-telescope--close))
   (let* ((parent-frame (selected-frame))
          (parent-window (selected-window))
          (parent-buffer (current-buffer))
-         (layout (posframe-telescope--compute-layout parent-frame))
+         (layout (posframe-telescope--compute-layout parent-frame omit-completions))
          (candidates (if (functionp completions-func)
                          (funcall completions-func)
                        completions-func))
@@ -881,12 +944,15 @@ Optional PREVIEW-FUNC receives the selected candidate and returns
                    :candidates candidates
                    :ranked (mapcar (lambda (c) (cons c nil)) candidates)
                    :completions-fn completions-func
+                   :rank-fn rank-func
                    :preview-fn preview-func
                    :action-fn cmd
                    :parent-frame parent-frame
                    :parent-window parent-window
                    :parent-buffer parent-buffer
                    :layout layout
+                   :omit-completions-p omit-completions
+                   :preview-line-numbers-p preview-line-numbers-p
                    :active-p nil))
          (input-buf (get-buffer-create posframe-telescope--buffer-input))
          (input-geom (plist-get layout :input))
@@ -912,7 +978,8 @@ Optional PREVIEW-FUNC receives the selected candidate and returns
         (add-hook 'post-command-hook #'posframe-telescope--on-post-command nil t)))
     (unwind-protect
         (progn
-          (posframe-telescope--completions-show)
+          (unless omit-completions
+            (posframe-telescope--completions-show))
           (let ((input-frame
                  (posframe-telescope--show-pane
                   input-buf input-geom parent-frame t)))
@@ -1226,6 +1293,22 @@ Optional PREVIEW-FUNC receives the selected candidate and returns
         (string-to-number (match-string 1 candidate)))
       1))
 
+(defun posframe-telescope--goto-line-rank-candidates (query candidates)
+  "Rank `goto-line' CANDIDATES for QUERY.
+When QUERY is a line number, match only the candidate for that exact
+line number.  Otherwise fall back to the standard fuzzy ranking."
+  (let ((trimmed (string-trim query)))
+    (if (string-match-p "\\`[0-9]+\\'" trimmed)
+        (let* ((target (string-to-number trimmed))
+               (match (seq-find
+                       (lambda (candidate)
+                         (= (posframe-telescope--candidate-line-number candidate)
+                            target))
+                       candidates)))
+          (when match
+            (list (cons match nil))))
+      (posframe-telescope--rank-candidates query candidates))))
+
 ;;; Interactive commands
 
 ;;;###autoload
@@ -1301,7 +1384,9 @@ Optional PREVIEW-FUNC receives the selected candidate and returns
 
 ;;;###autoload
 (defun posframe-telescope-goto-line ()
-  "Jump to a line in the current buffer with live preview using posframe."
+  "Jump to a line in the current buffer with live preview using posframe.
+The candidates pane is omitted; a full-width preview with line numbers
+shows the target line instead."
   (interactive)
   (let* ((source-buf (current-buffer))
          (source-name (buffer-name source-buf)))
@@ -1317,7 +1402,10 @@ Optional PREVIEW-FUNC receives the selected candidate and returns
      (lambda (choice)
        (let* ((line (posframe-telescope--candidate-line-number choice))
               (preview (posframe-telescope--buffer-preview source-name)))
-         (list (car preview) (cadr preview) line))))))
+         (list (car preview) (cadr preview) line)))
+     t
+     t
+     #'posframe-telescope--goto-line-rank-candidates)))
 
 ;;; Global minor mode
 

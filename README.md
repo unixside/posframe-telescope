@@ -3,12 +3,14 @@
 A Telescope-inspired fuzzy picker for Emacs built on top of
 [`posframe`](https://github.com/tumashu/posframe).
 
-It displays three coordinated floating child frames centered over the parent
-frame:
+It displays coordinated floating child frames centered over the parent frame:
 
 - an input prompt,
 - a filtered candidate list,
 - and a live preview pane.
+
+`posframe-telescope-goto-line` omits the candidate list and instead shows a
+full-width preview with line numbers.
 
 The picker supports fuzzy matching, multi-token queries, smart-case matching,
 and previews for files, buffers, variables, functions, faces, and buffer lines.
@@ -70,7 +72,7 @@ You can also invoke any command directly, even without enabling the mode.
 | `posframe-telescope-describe-variable` | Browse and describe Emacs variables with a live preview. |
 | `posframe-telescope-describe-function` | Browse and describe Emacs functions with a live preview. |
 | `posframe-telescope-describe-face` | Browse and describe faces with a sample preview. |
-| `posframe-telescope-goto-line` | Jump to a line in the current buffer with a live preview. |
+| `posframe-telescope-goto-line` | Jump to a line in the current buffer. Numeric queries match the exact line number. The candidate pane is omitted; a full-width preview with line numbers highlights the target line. |
 
 ### Minor mode remappings
 
@@ -120,7 +122,8 @@ The preview pane updates automatically as you type or move through candidates:
 - **Buffers**: a preview of the buffer contents.
 - **Variables and functions**: documentation and current values/definitions.
 - **Faces**: a visual sample of the face.
-- **Goto line**: the target buffer with the selected line highlighted.
+- **Goto line**: the target buffer with line numbers and the selected line
+  highlighted.
 
 ## Customization
 
@@ -172,4 +175,4 @@ emacs -Q --batch -L . -L /path/to/posframe \
 ```
 
 If `posframe` is installed via `package.el` or `straight.el`, use its directory
-as the second `-L` path. All 11 tests should pass.
+as the second `-L` path. All 16 tests should pass.

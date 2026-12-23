@@ -137,6 +137,99 @@
             (should (= (+ (plist-get comp :y) (plist-get comp :pixel-height))
                        (+ (plist-get prev :y) (plist-get prev :pixel-height))))))))))
 
+(ert-deftest posframe-telescope-test-layout-without-completions ()
+  "Check two-pane layout geometry when completions are omitted."
+  (dolist (pos '(bottom top))
+    (dolist (border '(0 1 3))
+      (dolist (gap '(0 8))
+        (let* ((posframe-telescope-prompt-position pos)
+               (posframe-telescope-border-width border)
+               (posframe-telescope-gap gap)
+               (layout (posframe-telescope--compute-layout nil t))
+               (input (plist-get layout :input))
+               (prev (plist-get layout :preview))
+               (fringes (+ posframe-telescope--left-fringe
+                           posframe-telescope--right-fringe)))
+          (should-not (plist-get layout :completions))
+          (should (> (plist-get input :width) 0))
+          (should (= (plist-get input :height) 1))
+          (should (>= (plist-get prev :height) 4))
+          ;; Input and preview share exact left edge and full picker width.
+          (should (= (plist-get input :x) (plist-get prev :x)))
+          (should (= (plist-get input :pixel-width) (plist-get prev :pixel-width)))
+          (should (> (plist-get input :pixel-width) 0))
+          ;; Text dimensions plus fringes/borders equal exact outer pixel size.
+          (should (= (+ (plist-get input :text-width) fringes (* 2 border))
+                     (plist-get input :pixel-width)))
+          (should (= (+ (plist-get prev :text-width) fringes (* 2 border))
+                     (plist-get prev :pixel-width)))
+          (should (= (+ (plist-get input :text-height) (* 2 border))
+                     (plist-get input :pixel-height)))
+          (should (= (+ (plist-get prev :text-height) (* 2 border))
+                     (plist-get prev :pixel-height)))
+          ;; Panes are stacked and separated by the exact gap.
+          (if (eq pos 'bottom)
+              (should (= (+ (plist-get prev :y) (plist-get prev :pixel-height) gap)
+                         (plist-get input :y)))
+            (should (= (+ (plist-get input :y) (plist-get input :pixel-height) gap)
+                       (plist-get prev :y)))))))))
+
+(ert-deftest posframe-telescope-test-preview-line-numbers ()
+  "Check preview line-number flag survives major mode setup and toggles."
+  (let* ((posframe-telescope--buffer-preview
+          (generate-new-buffer-name " *posframe-preview-test*"))
+         (session (posframe-telescope--make-session
+                   :active-p t
+                   :preview-line-numbers-p t)))
+    (unwind-protect
+        (progn
+          (let ((posframe-telescope--session session))
+            (posframe-telescope--preview-update
+             "(defun demo ()\n  (message \"hi\"))" #'emacs-lisp-mode 2))
+          (with-current-buffer posframe-telescope--buffer-preview
+            (should display-line-numbers))
+          (should (overlayp (posframe-telescope--session-preview-overlay session)))
+          (setf (posframe-telescope--session-preview-line-numbers-p session) nil)
+          (let ((posframe-telescope--session session))
+            (posframe-telescope--preview-update "plain text" nil))
+          (with-current-buffer posframe-telescope--buffer-preview
+            (should-not display-line-numbers)))
+      (when (get-buffer posframe-telescope--buffer-preview)
+        (kill-buffer posframe-telescope--buffer-preview)))))
+
+(ert-deftest posframe-telescope-test-omit-completions-update ()
+  "Check ranking updates without creating a completions buffer when omitted."
+  (let* ((input-name (generate-new-buffer-name " *posframe-input-test*"))
+         (comp-name (generate-new-buffer-name " *posframe-completions-test*"))
+         (posframe-telescope--buffer-input input-name)
+         (posframe-telescope--buffer-completions comp-name)
+         (input (get-buffer-create input-name))
+         (session nil))
+    (unwind-protect
+        (with-current-buffer input
+          (insert "> be")
+          (let ((posframe-telescope--session
+                 (setq session
+                       (posframe-telescope--make-session
+                        :prompt "> "
+                        :prompt-end 3
+                        :candidates '("alpha" "beta")
+                        :ranked (mapcar (lambda (c) (cons c nil))
+                                        '("alpha" "beta"))
+                        :layout (posframe-telescope--compute-layout nil t)
+                        :omit-completions-p t))))
+            (posframe-telescope--completions-update)
+            (should (equal (mapcar #'car
+                                   (posframe-telescope--session-ranked session))
+                           '("beta")))
+            (should (equal (posframe-telescope--session-last-query session) "be"))
+            (should-not (get-buffer comp-name))
+            (should (overlayp (posframe-telescope--session-counter-overlay session)))))
+      (when (get-buffer input-name)
+        (kill-buffer input-name))
+      (when (get-buffer comp-name)
+        (kill-buffer comp-name)))))
+
 (ert-deftest posframe-telescope-test-appearance-params ()
   "Check background color resolution and border-width frame parameters."
   (let ((posframe-telescope-border-width 3)
@@ -213,6 +306,51 @@
     (should-not (member posframe-telescope--buffer-input bufs))
     (should-not (member posframe-telescope--buffer-completions bufs))
     (should-not (member posframe-telescope--buffer-preview bufs))))
+
+(ert-deftest posframe-telescope-test-goto-line-options ()
+  "Check goto-line omits completions and enables preview line numbers."
+  (with-temp-buffer
+    (insert "alpha\nbeta\ngamma\n")
+    (let (captured)
+      (cl-letf (((symbol-function 'posframe-telescope--input-show)
+                 (lambda (&rest args)
+                   (setq captured args))))
+        (posframe-telescope-goto-line))
+      (should captured)
+      ;; Args: PROMPT COMPLETIONS-FUNC CMD PREVIEW-FUNC
+      ;;       OMIT-COMPLETIONS PREVIEW-LINE-NUMBERS-P RANK-FUNC
+      (should (nth 3 captured))
+      (should (eq (nth 4 captured) t))
+      (should (eq (nth 5 captured) t))
+      (should (eq (nth 6 captured)
+                  #'posframe-telescope--goto-line-rank-candidates)))))
+
+(ert-deftest posframe-telescope-test-goto-line-exact-number-match ()
+  "Check numeric goto-line queries match only the exact line number."
+  (with-temp-buffer
+    (dotimes (i 100)
+      (insert (format "line %d\n" (1+ i))))
+    (let* ((candidates (posframe-telescope--buffer-line-candidates
+                        (current-buffer)))
+           (ranked-10 (posframe-telescope--goto-line-rank-candidates
+                       "10" candidates))
+           (ranked-100 (posframe-telescope--goto-line-rank-candidates
+                        "100" candidates))
+           (ranked-text (posframe-telescope--goto-line-rank-candidates
+                         "line 42" candidates)))
+      (should (= (length ranked-10) 1))
+      (should (= (posframe-telescope--candidate-line-number
+                  (car (car ranked-10)))
+                 10))
+      (should (= (length ranked-100) 1))
+      (should (= (posframe-telescope--candidate-line-number
+                  (car (car ranked-100)))
+                 100))
+      (should-not (posframe-telescope--goto-line-rank-candidates
+                   "999" candidates))
+      (should (= (posframe-telescope--candidate-line-number
+                  (car (car ranked-text)))
+                 42)))))
 
 (ert-deftest posframe-telescope-test-symbol-previews ()
   "Check variable, function, and face preview builders."
