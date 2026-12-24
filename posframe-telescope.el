@@ -1,7 +1,7 @@
 ;;; posframe-telescope.el --- Telescope-like fuzzy picker using posframe -*- lexical-binding: t; -*-
 
 ;; Author: lean
-;; Version: 0.1.0
+;; Version: 0.2.0
 ;; Package-Requires: ((emacs "28.1") (posframe "1.4.0"))
 ;; Keywords: convenience, matching, frames
 
