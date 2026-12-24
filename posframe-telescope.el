@@ -604,6 +604,54 @@ Return the created or reused child frame."
     (posframe-telescope--apply-frame-style-and-geometry frame geom)
     frame))
 
+(defun posframe-telescope--pane-frame (buffer)
+  "Return the live frame displaying posframe BUFFER, or nil."
+  (when (buffer-live-p (get-buffer buffer))
+    (let ((win (get-buffer-window buffer t)))
+      (when (window-live-p win)
+        (let ((frame (window-frame win)))
+          (and (frame-live-p frame) frame))))))
+
+(defun posframe-telescope--resize-pane (buffer geom)
+  "Resize and reposition the posframe for BUFFER using GEOM."
+  (when-let* ((frame (posframe-telescope--pane-frame buffer)))
+    (posframe-telescope--apply-frame-style-and-geometry frame geom)))
+
+(defun posframe-telescope--recenter-preview ()
+  "Keep the highlighted preview line centered after a layout change."
+  (let* ((session posframe-telescope--session)
+         (buf (and session (get-buffer posframe-telescope--buffer-preview)))
+         (win (and (buffer-live-p buf) (get-buffer-window buf t)))
+         (ov (and session (posframe-telescope--session-preview-overlay session))))
+    (when (and (window-live-p win)
+               (overlayp ov)
+               (eq (overlay-buffer ov) buf))
+      (with-current-buffer buf
+        (set-window-point win (overlay-start ov)))
+      (with-selected-window win
+        (recenter)))))
+
+(defun posframe-telescope--on-frame-resize (frame)
+  "Resize active posframes when parent FRAME changes size."
+  (let ((session posframe-telescope--session))
+    (when (and session
+               (posframe-telescope--session-active-p session)
+               (frame-live-p frame)
+               (eq frame (posframe-telescope--session-parent-frame session)))
+      (let* ((omit (posframe-telescope--session-omit-completions-p session))
+             (layout (posframe-telescope--compute-layout frame omit)))
+        (setf (posframe-telescope--session-layout session) layout)
+        (posframe-telescope--resize-pane posframe-telescope--buffer-input
+                                         (plist-get layout :input))
+        (posframe-telescope--resize-pane posframe-telescope--buffer-preview
+                                         (plist-get layout :preview))
+        (unless omit
+          (posframe-telescope--resize-pane
+           posframe-telescope--buffer-completions
+           (plist-get layout :completions))
+          (posframe-telescope--completions-update))
+        (posframe-telescope--recenter-preview)))))
+
 ;;; Session helpers
 
 (defun posframe-telescope--current-query ()
@@ -888,6 +936,8 @@ frame's GTK widget instead."
   "Tear down posframes, timers, and hooks for the active session."
   (let ((session posframe-telescope--session))
     (posframe-telescope--cancel-preview-timer)
+    (remove-hook 'window-size-change-functions
+                 #'posframe-telescope--on-frame-resize)
     (when (buffer-live-p (get-buffer posframe-telescope--buffer-input))
       (with-current-buffer posframe-telescope--buffer-input
         (remove-hook 'after-change-functions #'posframe-telescope--on-input-change t)
@@ -984,6 +1034,8 @@ non-nil; it receives QUERY and the candidate list and returns ranked
                  (posframe-telescope--show-pane
                   input-buf input-geom parent-frame t)))
             (setf (posframe-telescope--session-active-p session) t)
+            (add-hook 'window-size-change-functions
+                      #'posframe-telescope--on-frame-resize)
             (posframe-telescope--preview-show)
             (posframe-telescope--update-counter)
             (when (frame-live-p input-frame)

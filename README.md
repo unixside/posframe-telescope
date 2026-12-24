@@ -10,7 +10,8 @@ It displays coordinated floating child frames centered over the parent frame:
 - and a live preview pane.
 
 `posframe-telescope-goto-line` omits the candidate list and instead shows a
-full-width preview with line numbers.
+full-width preview with line numbers. Active picker panes also follow parent
+frame resizes and remain centered.
 
 The picker supports fuzzy matching, multi-token queries, smart-case matching,
 and previews for files, buffers, variables, functions, faces, and buffer lines.
@@ -175,4 +176,4 @@ emacs -Q --batch -L . -L /path/to/posframe \
 ```
 
 If `posframe` is installed via `package.el` or `straight.el`, use its directory
-as the second `-L` path. All 16 tests should pass.
+as the second `-L` path. All 18 tests should pass.

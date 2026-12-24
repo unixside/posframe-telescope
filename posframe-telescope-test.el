@@ -352,6 +352,87 @@
                   (car (car ranked-text)))
                  42)))))
 
+(ert-deftest posframe-telescope-test-resize-pane ()
+  "Check resize-pane applies geometry only when a pane frame exists."
+  (let ((applied nil)
+        (geom '(:x 10 :y 20)))
+    (cl-letf (((symbol-function 'posframe-telescope--pane-frame)
+               (lambda (_buffer) 'pane-frame))
+              ((symbol-function 'posframe-telescope--apply-frame-style-and-geometry)
+               (lambda (frame geometry)
+                 (setq applied (list frame geometry)))))
+      (posframe-telescope--resize-pane "pane-buffer" geom)
+      (should (equal applied (list 'pane-frame geom))))
+    (setq applied nil)
+    (cl-letf (((symbol-function 'posframe-telescope--pane-frame)
+               (lambda (_buffer) nil)))
+      (posframe-telescope--resize-pane "pane-buffer" geom)
+      (should-not applied))))
+
+(ert-deftest posframe-telescope-test-resize-handler ()
+  "Check parent resizes recompute layout and update visible panes."
+  (let* ((frame (selected-frame))
+         (layout-calls nil)
+         (resized nil)
+         (completions-updated 0)
+         (recentered 0)
+         (new-layout '(:input (:x 1) :completions (:x 2) :preview (:x 3)))
+         (session (posframe-telescope--make-session
+                   :parent-frame frame
+                   :active-p t
+                   :omit-completions-p nil
+                   :layout nil))
+         (posframe-telescope--session session))
+    (cl-letf (((symbol-function 'posframe-telescope--compute-layout)
+               (lambda (&optional f omit)
+                 (push (list f omit) layout-calls)
+                 new-layout))
+              ((symbol-function 'posframe-telescope--resize-pane)
+               (lambda (buffer geometry)
+                 (push (cons buffer geometry) resized)))
+              ((symbol-function 'posframe-telescope--completions-update)
+               (lambda () (setq completions-updated (1+ completions-updated))))
+              ((symbol-function 'posframe-telescope--recenter-preview)
+               (lambda () (setq recentered (1+ recentered)))))
+      (posframe-telescope--on-frame-resize frame)
+      (should (equal layout-calls (list (list frame nil))))
+      (should (equal (posframe-telescope--session-layout session) new-layout))
+      (should (= (length resized) 3))
+      (should (member (cons posframe-telescope--buffer-input
+                            (plist-get new-layout :input))
+                      resized))
+      (should (member (cons posframe-telescope--buffer-completions
+                            (plist-get new-layout :completions))
+                      resized))
+      (should (member (cons posframe-telescope--buffer-preview
+                            (plist-get new-layout :preview))
+                      resized))
+      (should (= completions-updated 1))
+      (should (= recentered 1))
+      ;; Resizes of other frames are ignored.
+      (setq resized nil)
+      (posframe-telescope--on-frame-resize 'other-frame)
+      (should-not resized)
+      (should (= completions-updated 1))
+      ;; Sessions without completions resize only input and preview.
+      (setf (posframe-telescope--session-omit-completions-p session) t)
+      (setq resized nil layout-calls nil completions-updated 0)
+      (posframe-telescope--on-frame-resize frame)
+      (should (equal layout-calls (list (list frame t))))
+      (should (= (length resized) 2))
+      (should (member (cons posframe-telescope--buffer-input
+                            (plist-get new-layout :input))
+                      resized))
+      (should (member (cons posframe-telescope--buffer-preview
+                            (plist-get new-layout :preview))
+                      resized))
+      (should (zerop completions-updated))
+      ;; Inactive sessions ignore resizes.
+      (setf (posframe-telescope--session-active-p session) nil)
+      (setq resized nil)
+      (posframe-telescope--on-frame-resize frame)
+      (should-not resized))))
+
 (ert-deftest posframe-telescope-test-symbol-previews ()
   "Check variable, function, and face preview builders."
   (let ((vprev (posframe-telescope--variable-preview "posframe-telescope-gap"))
