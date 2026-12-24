@@ -31,31 +31,160 @@
       (insert "secret\n"))
     root))
 
-(ert-deftest posframe-telescope-test-non-hidden-dir-p ()
-  "Check hidden and ignored directory filtering."
-  (should (posframe-telescope--non-hidden-dir-p "/tmp/project/src"))
-  (should (posframe-telescope--non-hidden-dir-p "/tmp/project/src/"))
-  (should-not (posframe-telescope--non-hidden-dir-p "/tmp/project/.git"))
-  (should-not (posframe-telescope--non-hidden-dir-p "/tmp/project/.git/"))
-  (should-not (posframe-telescope--non-hidden-dir-p "/tmp/project/node_modules"))
-  (should-not (posframe-telescope--non-hidden-dir-p "/tmp/project/__pycache__"))
-  (should-not (posframe-telescope--non-hidden-dir-p "/tmp/project/."))
-  (should-not (posframe-telescope--non-hidden-dir-p "/tmp/project/..")))
+(ert-deftest posframe-telescope-test-traversable-directory-p ()
+  "Check hidden, ignore-name, and ignore-pattern directory filtering."
+  (let ((posframe-telescope-ignore-patterns '("/build/"))
+        (posframe-telescope-ignored-directories '(".git" "node_modules")))
+    (let ((posframe-telescope-include-hidden t))
+      (should (posframe-telescope--traversable-directory-p "/tmp/project/src"))
+      (should (posframe-telescope--traversable-directory-p "/tmp/project/src/"))
+      (should (posframe-telescope--traversable-directory-p "/tmp/project/.hidden"))
+      (should-not (posframe-telescope--traversable-directory-p "/tmp/project/.git"))
+      (should-not (posframe-telescope--traversable-directory-p "/tmp/project/.git/"))
+      (should-not (posframe-telescope--traversable-directory-p "/tmp/project/node_modules"))
+      (should-not (posframe-telescope--traversable-directory-p "/tmp/project/build"))
+      (should-not (posframe-telescope--traversable-directory-p "/tmp/project/."))
+      (should-not (posframe-telescope--traversable-directory-p "/tmp/project/..")))
+    (let ((posframe-telescope-include-hidden nil))
+      (should (posframe-telescope--traversable-directory-p "/tmp/project/src"))
+      (should-not (posframe-telescope--traversable-directory-p "/tmp/project/.hidden")))))
 
 (ert-deftest posframe-telescope-test-path-discovery ()
-  "Check recursive directory and file candidate discovery."
-  (let ((root (posframe-telescope-test--make-temp-tree)))
+  "Check recursive discovery including hidden files and ignored directories."
+  (let ((root (posframe-telescope-test--make-temp-tree))
+        (posframe-telescope-ignore-patterns nil)
+        (posframe-telescope-ignored-directories '(".git" "node_modules")))
     (unwind-protect
-        (let ((subdirs (posframe-telescope--get-subdirs root))
-              (files (posframe-telescope--get-files-recursively root))
-              (all (posframe-telescope--get-path-candidates root)))
-          (should (equal subdirs '("src/" "src/sub/")))
-          (should (equal (sort files #'string<)
-                         '("README.md" "src/main.el" "src/sub/helper.el")))
-          (should (equal all '("src/" "src/sub/" "README.md" "src/main.el" "src/sub/helper.el")))
+        (let* ((posframe-telescope-include-hidden t)
+               (all (posframe-telescope--get-path-candidates root)))
+          (should (equal
+                   all
+                   '(".hidden/" "src/" "src/sub/"
+                     ".hidden/secret.txt" "README.md"
+                     "src/main.el" "src/sub/helper.el")))
           (should-not (seq-some (lambda (p) (string-match-p "\\.git" p)) all))
           (should-not (seq-some (lambda (p) (string-match-p "node_modules" p)) all))
-          (should-not (seq-some (lambda (p) (string-match-p "\\.hidden" p)) all)))
+          (let ((posframe-telescope-include-hidden nil))
+            (should (equal
+                     (posframe-telescope--get-path-candidates root)
+                     '("src/" "src/sub/"
+                       "README.md" "src/main.el" "src/sub/helper.el")))))
+      (delete-directory root t))))
+
+(ert-deftest posframe-telescope-test-ignored-directories-at-depth ()
+  "Check base-name and regexp ignores apply at any depth."
+  (let ((root (posframe-telescope-test--make-temp-tree))
+        (posframe-telescope-ignore-patterns '("/\\.hidden/"))
+        (posframe-telescope-ignored-directories
+         '(".git" "node_modules" "sub")))
+    (unwind-protect
+        (let ((all (posframe-telescope--get-path-candidates root)))
+          (should (equal all '("src/" "README.md" "src/main.el")))
+          (should-not (seq-some (lambda (p) (string-match-p "sub/" p)) all)))
+      (delete-directory root t))))
+
+(ert-deftest posframe-telescope-test-lazy-file-candidates ()
+  "Check path completion lists only the directory selected by the query."
+  (let ((root (posframe-telescope-test--make-temp-tree))
+        (posframe-telescope-ignore-patterns nil)
+        (posframe-telescope-ignored-directories '(".git" "node_modules")))
+    (unwind-protect
+        (let ((posframe-telescope-include-hidden t))
+          (should (equal (posframe-telescope--lazy-file-candidates root "")
+                         '(".hidden/" "src/" "README.md")))
+          (should (equal (posframe-telescope--lazy-file-candidates root "sr")
+                         '(".hidden/" "src/" "README.md")))
+          (should (equal (posframe-telescope--lazy-file-candidates root "src/")
+                         '("src/sub/" "src/main.el")))
+          (should (equal (posframe-telescope--lazy-file-candidates root "src/m")
+                         '("src/sub/" "src/main.el")))
+          (should (equal (posframe-telescope--lazy-file-candidates root "src/sub/")
+                         '("src/sub/helper.el")))
+          (should (equal (posframe-telescope--lazy-file-candidates root ".hidden/")
+                         '(".hidden/secret.txt")))
+          (should-not (posframe-telescope--lazy-file-candidates root "missing/"))
+          (let ((posframe-telescope-include-hidden nil))
+            (should (equal (posframe-telescope--lazy-file-candidates root "")
+                           '("src/" "README.md")))))
+      (delete-directory root t))))
+
+(ert-deftest posframe-telescope-test-dynamic-completions-update ()
+  "Check dynamic candidate sources update as the query path changes."
+  (let* ((root (posframe-telescope-test--make-temp-tree))
+         (input-name (generate-new-buffer-name " *posframe-input-test*"))
+         (comp-name (generate-new-buffer-name " *posframe-completions-test*"))
+         (posframe-telescope--buffer-input input-name)
+         (posframe-telescope--buffer-completions comp-name)
+         (input (get-buffer-create input-name))
+         (session nil))
+    (unwind-protect
+        (with-current-buffer input
+          (insert "> src/ma")
+          (let ((posframe-telescope--session
+                 (setq session
+                       (posframe-telescope--make-session
+                        :prompt "> "
+                        :prompt-end 3
+                        :candidates nil
+                        :ranked nil
+                        :all-ranked nil
+                        :dynamic-completions-fn
+                        (lambda (query)
+                          (posframe-telescope--lazy-file-candidates root query))
+                        :layout (posframe-telescope--compute-layout nil nil)))))
+            (posframe-telescope--completions-update)
+            (should (equal (posframe-telescope--session-candidates session)
+                           '("src/sub/" "src/main.el")))
+            (should (equal (mapcar #'car
+                                   (posframe-telescope--session-ranked session))
+                           '("src/main.el")))
+            (with-current-buffer comp-name
+              (should (equal (buffer-string) "> src/main.el\n")))))
+      (when (get-buffer input-name)
+        (kill-buffer input-name))
+      (when (get-buffer comp-name)
+        (kill-buffer comp-name))
+      (delete-directory root t))))
+
+(ert-deftest posframe-telescope-test-unreadable-directory-preserves-candidates ()
+  "Check an unreadable branch does not discard the rest of the scan."
+  (let* ((root (make-temp-file "posframe-telescope-unreadable-" t))
+         (bad (expand-file-name "bad" root))
+         (good (expand-file-name "good" root)))
+    (unwind-protect
+        (progn
+          (make-directory bad)
+          (make-directory good)
+          (with-temp-file (expand-file-name "secret.txt" bad)
+            (insert "secret\n"))
+          (with-temp-file (expand-file-name "keep.txt" good)
+            (insert "keep\n"))
+          (let ((original (symbol-function 'directory-files-and-attributes)))
+            (cl-letf (((symbol-function 'directory-files-and-attributes)
+                       (lambda (dir &rest args)
+                         (if (string-match-p "/bad/?\\'" dir)
+                             (error "Permission denied")
+                           (apply original dir args)))))
+              (let ((all (posframe-telescope--get-path-candidates root)))
+                (should (member "good/" all))
+                (should (member "good/keep.txt" all))
+                (should-not (member "bad/secret.txt" all))))))
+      (delete-directory root t))))
+
+(ert-deftest posframe-telescope-test-symlink-directory-not-traversed ()
+  "Check symlinked directories are candidates but are not followed."
+  (let ((root (posframe-telescope-test--make-temp-tree)))
+    (unwind-protect
+        (let ((link (expand-file-name "loop" root)))
+          (condition-case nil
+              (progn
+                (make-symbolic-link root link)
+                (let ((all (posframe-telescope--get-path-candidates root)))
+                  (should (member "loop" all))
+                  (should-not (seq-some
+                               (lambda (p) (string-prefix-p "loop/" p))
+                               all))))
+            (file-error nil)))
       (delete-directory root t))))
 
 (ert-deftest posframe-telescope-test-match-and-rank ()
@@ -78,6 +207,98 @@
                    "main" '("m/a/i/n.el" "src/main.el" "main.el"))))
       (should (equal (car ranked) "main.el"))
       (should (equal (cadr ranked) "src/main.el")))))
+
+(ert-deftest posframe-telescope-test-indexed-ranking-equivalence ()
+  "Check indexed ranking preserves ordering and defers match positions."
+  (let* ((candidates '("src/main.el" "src/sub/helper.el"
+                       "README.md" "MyFile.txt" "m/a/i/n.el"))
+         (index (posframe-telescope--build-candidate-index candidates)))
+    (dolist (query '("" "   " "main" "MAIN" "helper src"
+                     "smn" "myfile" "Myfile" "src/sub"))
+      (let ((expected (mapcar #'car
+                              (posframe-telescope--rank-candidates
+                               query candidates)))
+            (indexed (posframe-telescope--rank-candidates-indexed
+                      query index)))
+        (should (equal (mapcar #'car indexed) expected))
+        (should (seq-every-p (lambda (entry) (null (cdr entry))) indexed))))))
+
+(ert-deftest posframe-telescope-test-completions-highlights-indexed ()
+  "Check indexed ranking still highlights visible matches."
+  (let* ((input-name (generate-new-buffer-name " *posframe-input-test*"))
+         (comp-name (generate-new-buffer-name " *posframe-completions-test*"))
+         (posframe-telescope--buffer-input input-name)
+         (posframe-telescope--buffer-completions comp-name)
+         (input (get-buffer-create input-name))
+         (candidates '("main.el" "other.el"))
+         (all-ranked (mapcar (lambda (c) (cons c nil)) candidates))
+         (session nil))
+    (unwind-protect
+        (with-current-buffer input
+          (insert "> ma")
+          (let ((posframe-telescope--session
+                 (setq session
+                       (posframe-telescope--make-session
+                        :prompt "> "
+                        :prompt-end 3
+                        :candidates candidates
+                        :ranked all-ranked
+                        :all-ranked all-ranked
+                        :candidate-index
+                        (posframe-telescope--build-candidate-index candidates)
+                        :layout (posframe-telescope--compute-layout nil nil)))))
+            (posframe-telescope--completions-update)
+            (with-current-buffer comp-name
+              (should (equal (buffer-string) "> main.el\n"))
+              (let ((face (get-text-property 3 'face)))
+                (should (memq 'posframe-telescope-match
+                              (if (listp face) face (list face))))))))
+      (when (get-buffer input-name)
+        (kill-buffer input-name))
+      (when (get-buffer comp-name)
+        (kill-buffer comp-name)))))
+
+(ert-deftest posframe-telescope-test-search-debounce ()
+  "Check search scheduling, immediate blank updates, and pending flushes."
+  (let* ((session (posframe-telescope--make-session :active-p t))
+         (posframe-telescope--session session)
+         (query "ma")
+         (scheduled 0)
+         (cancelled nil)
+         (updates 0)
+         (timer nil))
+    (cl-letf (((symbol-function 'posframe-telescope--current-query)
+               (lambda () query))
+              ((symbol-function 'run-with-timer)
+               (lambda (_delay _repeat function &rest _args)
+                 (setq scheduled (1+ scheduled)
+                       timer function)
+                 'fake-timer))
+              ((symbol-function 'cancel-timer)
+               (lambda (value) (setq cancelled value)))
+              ((symbol-function 'posframe-telescope--completions-update)
+               (lambda () (setq updates (1+ updates)))))
+      (let ((posframe-telescope-search-debounce 0.03))
+        (posframe-telescope--schedule-search)
+        (should (= scheduled 1))
+        (should (= updates 0))
+        (should (eq (posframe-telescope--session-search-timer session)
+                    'fake-timer))
+        (posframe-telescope--flush-pending-search)
+        (should (eq cancelled 'fake-timer))
+        (should (= updates 1))
+        (should-not (posframe-telescope--session-search-timer session))
+        ;; Blank queries update immediately without scheduling a timer.
+        (setq query "" scheduled 0 updates 0)
+        (posframe-telescope--schedule-search)
+        (should (= scheduled 0))
+        (should (= updates 1))
+        ;; A zero debounce also updates immediately.
+        (setq query "ma" scheduled 0 updates 0)
+        (let ((posframe-telescope-search-debounce 0))
+          (posframe-telescope--schedule-search))
+        (should (= scheduled 0))
+        (should (= updates 1))))))
 
 (ert-deftest posframe-telescope-test-propertize-candidate ()
   "Check match and selection faces on propertized candidate strings."

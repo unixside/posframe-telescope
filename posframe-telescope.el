@@ -13,6 +13,7 @@
 ;;
 ;; Provided interactive commands:
 ;; - `posframe-telescope-find-file'
+;; - `posframe-telescope-find-file-recursively'
 ;; - `posframe-telescope-recent-files'
 ;; - `posframe-telescope-switch-to-buffer'
 ;; - `posframe-telescope-describe-variable'
@@ -102,10 +103,33 @@ inherits from the `fringe' face."
   :type 'number
   :group 'posframe-telescope)
 
+(defcustom posframe-telescope-search-debounce 0.03
+  "Delay in seconds before re-ranking candidates after input changes.
+Set to 0 to rank synchronously on every input change."
+  :type 'number
+  :group 'posframe-telescope)
+
 (defcustom posframe-telescope-ignore-patterns
   '("/\\.git/" "/node_modules/" "/__pycache__/")
-  "List of regular expressions matching directories excluded from file search."
+  "List of regular expressions matching directories excluded from file search.
+Patterns are matched against both the absolute directory path and its
+trailing-slash form."
   :type '(repeat regexp)
+  :group 'posframe-telescope)
+
+(defcustom posframe-telescope-ignored-directories
+  '(".git" ".hg" ".svn" "node_modules" "__pycache__")
+  "List of directory base names excluded from file search.
+Each entry is compared with the directory's name, regardless of its
+depth in the tree."
+  :type '(repeat string)
+  :group 'posframe-telescope)
+
+(defcustom posframe-telescope-include-hidden t
+  "When non-nil, include hidden files and directories in file search.
+Hidden entries may still be excluded by `posframe-telescope-ignored-directories'
+or `posframe-telescope-ignore-patterns'."
+  :type 'boolean
   :group 'posframe-telescope)
 
 (defcustom posframe-telescope-use-project-root nil
@@ -172,9 +196,12 @@ inherits from the `fringe' face."
   (last-query nil)
   candidates
   ranked
+  all-ranked
+  candidate-index
   (index 0)
   (scroll-offset 0)
   completions-fn
+  dynamic-completions-fn
   rank-fn
   preview-fn
   action-fn
@@ -182,6 +209,7 @@ inherits from the `fringe' face."
   parent-window
   parent-buffer
   preview-timer
+  search-timer
   layout
   omit-completions-p
   preview-line-numbers-p
@@ -228,62 +256,122 @@ inherits from the `fringe' face."
 
 ;;; Path discovery helpers
 
-(defun posframe-telescope--non-hidden-dir-p (directory)
-  "Return non-nil if DIRECTORY should be traversed.
-Excludes hidden directories (starting with `.'), `.'/`..' and paths
-matching `posframe-telescope-ignore-patterns'."
+(defun posframe-telescope--ignored-directory-p (directory)
+  "Return non-nil if DIRECTORY is excluded by user configuration.
+Checks `posframe-telescope-ignored-directories' against the directory's
+base name and `posframe-telescope-ignore-patterns' against its full path."
   (let* ((trimmed (directory-file-name directory))
          (name (file-name-nondirectory trimmed))
-         (normalized (file-name-as-directory trimmed)))
+         (normalized (file-name-as-directory (expand-file-name trimmed))))
+    (or (member name posframe-telescope-ignored-directories)
+        (seq-some (lambda (re)
+                    (or (string-match-p re normalized)
+                        (string-match-p re trimmed)))
+                  posframe-telescope-ignore-patterns))))
+
+(defun posframe-telescope--traversable-directory-p (directory)
+  "Return non-nil if DIRECTORY should be traversed.
+Excludes `.'/`..', hidden directories when
+`posframe-telescope-include-hidden' is nil, and directories excluded by
+`posframe-telescope-ignored-directories' or
+`posframe-telescope-ignore-patterns'."
+  (let* ((trimmed (directory-file-name directory))
+         (name (file-name-nondirectory trimmed)))
     (and (not (member name '("." "..")))
-         (not (string-prefix-p "." name))
-         (not (seq-some (lambda (re)
-                          (or (string-match-p re normalized)
-                              (string-match-p re trimmed)))
-                        posframe-telescope-ignore-patterns)))))
+         (or posframe-telescope-include-hidden
+             (not (string-prefix-p "." name)))
+         (not (posframe-telescope--ignored-directory-p trimmed)))))
 
-(defun posframe-telescope--get-subdirs (directory)
-  "Return subdirectories under DIRECTORY as relative paths."
-  (let ((entries (condition-case nil
-                     (directory-files-recursively
-                      directory "" t #'posframe-telescope--non-hidden-dir-p)
-                   (error nil))))
-    (sort
-     (delq nil
-           (mapcar (lambda (entry)
-                     (when (and (file-directory-p entry)
-                                (posframe-telescope--non-hidden-dir-p entry))
-                       (file-name-as-directory
-                        (file-relative-name entry directory))))
-                   entries))
-     #'string<)))
-
-(defun posframe-telescope--get-files-recursively (directory)
-  "Return files under DIRECTORY as relative paths."
-  (let ((files (condition-case nil
-                   (directory-files-recursively
-                    directory "" nil #'posframe-telescope--non-hidden-dir-p)
-                 (error nil))))
-    (mapcar (lambda (file) (file-relative-name file directory))
-            files)))
+(defun posframe-telescope--collect-directory-tree (directory)
+  "Return (FILES . DIRECTORIES) under DIRECTORY in a single traversal.
+Paths are relative to DIRECTORY and directories end with a slash.
+Unreadable directories are skipped without aborting the rest of the scan.
+Symbolic links are included as candidates but are not traversed."
+  (let* ((root (file-name-as-directory (expand-file-name directory)))
+         (stack (list ""))
+         (files nil)
+         (directories nil))
+    (while stack
+      (let* ((relative (pop stack))
+             (absolute (if (string-empty-p relative)
+                           root
+                         (expand-file-name relative root)))
+             (entries (condition-case nil
+                          (directory-files-and-attributes absolute nil nil t)
+                        (error nil))))
+        (dolist (entry entries)
+          (let* ((name (car entry))
+                 (attrs (cdr entry))
+                 (relative-path (if (string-empty-p relative)
+                                    name
+                                  (concat relative "/" name)))
+                 (absolute-path (expand-file-name relative-path root)))
+            (unless (member name '("." ".."))
+              (when (or posframe-telescope-include-hidden
+                        (not (string-prefix-p "." name)))
+                (if (eq t (file-attribute-type attrs))
+                    (when (posframe-telescope--traversable-directory-p
+                           absolute-path)
+                      (push (concat relative-path "/") directories)
+                      (push relative-path stack))
+                  (push relative-path files))))))))
+    (cons (sort files #'string<)
+          (sort directories #'string<))))
 
 (defun posframe-telescope--get-path-candidates (&optional directory)
   "Return relative files and subdirectory candidates under DIRECTORY.
 When DIRECTORY is nil, `default-directory' is used."
   (let* ((dir (expand-file-name (or directory default-directory)))
-         (dirs (posframe-telescope--get-subdirs dir))
-         (files (posframe-telescope--get-files-recursively dir)))
-    (delete-dups (append dirs (sort files #'string<)))))
+         (tree (posframe-telescope--collect-directory-tree dir)))
+    (delete-dups (append (cdr tree) (car tree)))))
+
+(defun posframe-telescope--project-root ()
+  "Return the current project root as a directory, or nil."
+  (when (require 'project nil t)
+    (let ((proj (project-current nil default-directory)))
+      (when proj
+        (file-name-as-directory (expand-file-name (project-root proj)))))))
 
 (defun posframe-telescope--resolve-search-dir ()
   "Return the starting directory for `posframe-telescope-find-file'."
-  (if (and posframe-telescope-use-project-root
-           (require 'project nil t))
-      (let ((proj (project-current nil default-directory)))
-        (if proj
-            (expand-file-name (project-root proj))
-          (expand-file-name default-directory)))
+  (if posframe-telescope-use-project-root
+      (or (posframe-telescope--project-root)
+          (expand-file-name default-directory))
     (expand-file-name default-directory)))
+
+(defun posframe-telescope--lazy-file-candidates (root query)
+  "Return immediate filesystem candidates under ROOT for QUERY.
+The directory part of QUERY selects which directory is listed; the last
+path component filters entries through the normal picker ranking."
+  (let* ((dir-part (or (file-name-directory query) ""))
+         (directory (if (string-empty-p dir-part)
+                        (file-name-as-directory (expand-file-name root))
+                      (expand-file-name dir-part root)))
+         (entries (condition-case nil
+                      (directory-files-and-attributes directory nil nil t)
+                    (error nil)))
+         (candidates nil))
+    (dolist (entry entries)
+      (let* ((name (car entry))
+             (attrs (cdr entry))
+             (directory-entry-p (eq t (file-attribute-type attrs)))
+             (path (expand-file-name name directory)))
+        (unless (member name '("." ".."))
+          (when (if directory-entry-p
+                    (posframe-telescope--traversable-directory-p path)
+                  (or posframe-telescope-include-hidden
+                      (not (string-prefix-p "." name))))
+            (let ((candidate (concat dir-part name)))
+              (when directory-entry-p
+                (setq candidate (file-name-as-directory candidate)))
+              (push candidate candidates))))))
+    (sort (nreverse candidates)
+          (lambda (a b)
+            (let ((ad (string-suffix-p "/" a))
+                  (bd (string-suffix-p "/" b)))
+              (if (eq ad bd)
+                  (string< a b)
+                ad))))))
 
 ;;; Matching and highlighting engine
 
@@ -364,6 +452,126 @@ Return (SCORE . POSITIONS) when every token matches, or nil otherwise."
           (setq total-score (- total-score (* 0.01 (length candidate))))
           (cons total-score
                 (sort (delete-dups all-positions) #'<)))))))
+
+(cl-defstruct (posframe-telescope--compiled-query
+               (:constructor posframe-telescope--make-compiled-query))
+  "Pre-parsed query used by the indexed candidate ranker."
+  (case-fold nil)
+  needles
+  (empty-p nil))
+
+(defun posframe-telescope--compile-query (query)
+  "Parse QUERY for repeated matching against many candidates.
+Return a `posframe-telescope--compiled-query' value."
+  (let ((trimmed (string-trim query)))
+    (if (string-empty-p trimmed)
+        (posframe-telescope--make-compiled-query :empty-p t)
+      (let* ((case-fold (string= trimmed (downcase trimmed)))
+             (tokens (split-string trimmed "[ \t]+" t)))
+        (posframe-telescope--make-compiled-query
+         :case-fold case-fold
+         :needles (if case-fold
+                      (mapcar #'downcase tokens)
+                    tokens))))))
+
+(defun posframe-telescope--fuzzy-match-token-score (needle candidate haystack)
+  "Return the fuzzy match score of NEEDLE in HAYSTACK, or nil.
+CANDIDATE supplies the original text used for word-boundary scoring."
+  (let ((nlen (length needle))
+        (hlen (length haystack))
+        (ni 0)
+        (hi 0)
+        (prev-match -2)
+        (score 0))
+    (while (and (< ni nlen) (< hi hlen))
+      (when (eq (aref needle ni) (aref haystack hi))
+        (setq score (+ score 10))
+        (when (= hi (1+ prev-match))
+          (setq score (+ score 15)))
+        (when (posframe-telescope--word-boundary-p candidate hi)
+          (setq score (+ score 12)))
+        (when (> prev-match -1)
+          (setq score (- score (min 8 (- hi prev-match 1)))))
+        (setq prev-match hi)
+        (setq ni (1+ ni)))
+      (setq hi (1+ hi)))
+    (when (= ni nlen)
+      score)))
+
+(defun posframe-telescope--match-token-score (needle candidate haystack)
+  "Return the match score of NEEDLE in HAYSTACK, or nil.
+CANDIDATE supplies the original text used for word-boundary scoring."
+  (let ((idx (string-search needle haystack)))
+    (if idx
+        (+ 100
+           (if (= idx 0) 30 0)
+           (if (posframe-telescope--word-boundary-p candidate idx) 20 0)
+           (max -20 (- (/ idx 2))))
+      (posframe-telescope--fuzzy-match-token-score needle candidate haystack))))
+
+(defun posframe-telescope--match-query-score (compiled candidate lower length)
+  "Return the score of COMPILED matching CANDIDATE with LOWERCASE and LENGTH.
+Return nil when any token does not match."
+  (let ((needles (posframe-telescope--compiled-query-needles compiled))
+        (haystack (if (posframe-telescope--compiled-query-case-fold compiled)
+                      lower
+                    candidate))
+        (total-score 0)
+        (matched t))
+    (while (and matched needles)
+      (let ((score (posframe-telescope--match-token-score
+                    (car needles) candidate haystack)))
+        (if score
+            (setq total-score (+ total-score score))
+          (setq matched nil)))
+      (setq needles (cdr needles)))
+    (when matched
+      (- total-score (* 0.01 length)))))
+
+(defun posframe-telescope--build-candidate-index (candidates)
+  "Return a vector index for CANDIDATES.
+Each entry contains the candidate string, its lowercase form, and its length."
+  (let* ((count (length candidates))
+         (index (make-vector count nil))
+         (i 0))
+    (dolist (candidate candidates index)
+      (aset index i (vector candidate
+                            (downcase candidate)
+                            (length candidate)))
+      (setq i (1+ i)))))
+
+(defun posframe-telescope--rank-candidates-indexed (query index)
+  "Return ranked (CANDIDATE . nil) entries for QUERY using INDEX.
+Match positions are omitted and can be computed later for visible rows."
+  (let ((compiled (posframe-telescope--compile-query query)))
+    (if (posframe-telescope--compiled-query-empty-p compiled)
+        (let ((result nil)
+              (i 0)
+              (count (length index)))
+          (while (< i count)
+            (push (cons (aref (aref index i) 0) nil) result)
+            (setq i (1+ i)))
+          (nreverse result))
+      (let ((matches nil)
+            (i 0)
+            (count (length index)))
+        (while (< i count)
+          (let* ((entry (aref index i))
+                 (candidate (aref entry 0))
+                 (lower (aref entry 1))
+                 (length (aref entry 2))
+                 (score (posframe-telescope--match-query-score
+                         compiled candidate lower length)))
+            (when score
+              (push (list score candidate length) matches)))
+          (setq i (1+ i)))
+        (setq matches
+              (sort matches
+                    (lambda (a b)
+                      (or (> (car a) (car b))
+                          (and (= (car a) (car b))
+                               (< (nth 2 a) (nth 2 b)))))))
+        (mapcar (lambda (entry) (cons (nth 1 entry) nil)) matches)))))
 
 (defun posframe-telescope--rank-candidates (query candidates)
   "Return ranked list of (CANDIDATE . POSITIONS) matching QUERY in CANDIDATES."
@@ -680,6 +888,43 @@ Return the created or reused child frame."
     (cancel-timer timer)
     (setf (posframe-telescope--session-preview-timer session) nil)))
 
+(defun posframe-telescope--cancel-search-timer ()
+  "Cancel any pending search debounce timer on the active session."
+  (when-let* ((session posframe-telescope--session)
+              (timer (posframe-telescope--session-search-timer session)))
+    (cancel-timer timer)
+    (setf (posframe-telescope--session-search-timer session) nil)))
+
+(defun posframe-telescope--refresh-search-now ()
+  "Apply the pending query and refresh the completions pane."
+  (let ((session posframe-telescope--session))
+    (when session
+      (setf (posframe-telescope--session-search-timer session) nil)
+      (when (posframe-telescope--session-active-p session)
+        (posframe-telescope--completions-update)))))
+
+(defun posframe-telescope--schedule-search ()
+  "Schedule a debounced candidate update for the active session.
+Empty queries are updated immediately."
+  (let ((session posframe-telescope--session))
+    (when (and session (posframe-telescope--session-active-p session))
+      (posframe-telescope--cancel-search-timer)
+      (if (or (<= posframe-telescope-search-debounce 0)
+              (string-blank-p (posframe-telescope--current-query)))
+          (posframe-telescope--completions-update)
+        (setf (posframe-telescope--session-search-timer session)
+              (run-with-timer
+               posframe-telescope-search-debounce
+               nil
+               #'posframe-telescope--refresh-search-now))))))
+
+(defun posframe-telescope--flush-pending-search ()
+  "Apply a pending debounced query update immediately, if any."
+  (let ((session posframe-telescope--session))
+    (when (and session (posframe-telescope--session-search-timer session))
+      (posframe-telescope--cancel-search-timer)
+      (posframe-telescope--completions-update))))
+
 (defun posframe-telescope--update-counter ()
   "Update the right-aligned match counter overlay in the input buffer."
   (let ((session posframe-telescope--session)
@@ -763,25 +1008,52 @@ Return the created or reused child frame."
   "Re-filter candidates and refresh the completions posframe buffer.
 When the active session omits the completions pane, only update the
 ranking and input counter."
-  (let ((session posframe-telescope--session))
+  (let* ((session posframe-telescope--session)
+         (rank-fn (and session (posframe-telescope--session-rank-fn session))))
     (when session
       (let* ((query (posframe-telescope--current-query))
              (query-changed (not (equal query
                                         (posframe-telescope--session-last-query session)))))
         (when query-changed
-          (let* ((rank-fn (posframe-telescope--session-rank-fn session))
-                 (ranked (if (functionp rank-fn)
-                             (funcall rank-fn
-                                      query
-                                      (posframe-telescope--session-candidates session))
-                           (posframe-telescope--rank-candidates
-                            query
-                            (posframe-telescope--session-candidates session)))))
+          (let* ((dynamic-fn
+                  (posframe-telescope--session-dynamic-completions-fn session))
+                 (candidates
+                  (if (functionp dynamic-fn)
+                      (let ((new (condition-case nil
+                                     (funcall dynamic-fn query)
+                                   (error nil))))
+                        (setf (posframe-telescope--session-candidates session) new)
+                        (setf (posframe-telescope--session-all-ranked session)
+                              (mapcar (lambda (candidate)
+                                        (cons candidate nil))
+                                      new))
+                        (setf (posframe-telescope--session-candidate-index session)
+                              (unless rank-fn
+                                (posframe-telescope--build-candidate-index new)))
+                        new)
+                    (posframe-telescope--session-candidates session)))
+                 (ranked
+                  (cond
+                   ((functionp rank-fn)
+                    (funcall rank-fn query candidates))
+                   ((string-blank-p query)
+                    (or (posframe-telescope--session-all-ranked session)
+                        (let ((all (mapcar (lambda (candidate)
+                                             (cons candidate nil))
+                                           candidates)))
+                          (setf (posframe-telescope--session-all-ranked session) all)
+                          all)))
+                   (t
+                    (posframe-telescope--rank-candidates-indexed
+                     query
+                     (or (posframe-telescope--session-candidate-index session)
+                         (setf (posframe-telescope--session-candidate-index session)
+                               (posframe-telescope--build-candidate-index
+                                candidates))))))))
             (setf (posframe-telescope--session-last-query session) query)
             (setf (posframe-telescope--session-ranked session) ranked)
-            (setq posframe-telescope--completions-list (mapcar #'car ranked))
             (setf (posframe-telescope--session-index session) 0)
-            (setf (posframe-telescope--session-scroll-offset session) 0))))
+            (setf (posframe-telescope--session-scroll-offset session) 0)))
       (unless (posframe-telescope--session-omit-completions-p session)
         (posframe-telescope--adjust-scroll session)
         (let* ((buf (get-buffer-create posframe-telescope--buffer-completions))
@@ -789,6 +1061,7 @@ ranking and input counter."
                (count (length ranked))
                (idx (posframe-telescope--session-index session))
                (offset (posframe-telescope--session-scroll-offset session))
+               (default-positions-p (not (functionp rank-fn)))
                (comp-geom (plist-get (posframe-telescope--session-layout session)
                                      :completions))
                (height (max 1 (or (plist-get comp-geom :height) 10)))
@@ -809,8 +1082,14 @@ ranking and input counter."
                          (prefix (if selected-p
                                      (propertize "> " 'face 'posframe-telescope-prompt)
                                    "  "))
+                         (candidate (car entry))
+                         (positions (if (and default-positions-p
+                                             (not (string-blank-p query)))
+                                        (cdr (posframe-telescope--match-candidate
+                                              query candidate))
+                                      (cdr entry)))
                          (line (posframe-telescope--propertize-candidate
-                                (car entry) (cdr entry) selected-p)))
+                                candidate positions selected-p)))
                     (when selected-p
                       (add-face-text-property
                        0 (length prefix) 'posframe-telescope-selection nil prefix))
@@ -820,7 +1099,7 @@ ranking and input counter."
           (let ((win (get-buffer-window buf t)))
             (when (window-live-p win)
               (set-window-start win 1)))))
-      (posframe-telescope--update-counter))))
+      (posframe-telescope--update-counter)))))
 
 (defun posframe-telescope--preview-update (content mode &optional line)
   "Display CONTENT in the preview posframe using major MODE.
@@ -908,7 +1187,7 @@ Line numbers are shown when the active session enables them."
   "Handle edits inside the input posframe buffer."
   (let ((session posframe-telescope--session))
     (when (and session (posframe-telescope--session-active-p session))
-      (posframe-telescope--completions-update)
+      (posframe-telescope--schedule-search)
       (posframe-telescope--schedule-preview))))
 
 (defun posframe-telescope--on-post-command ()
@@ -936,6 +1215,7 @@ frame's GTK widget instead."
   "Tear down posframes, timers, and hooks for the active session."
   (let ((session posframe-telescope--session))
     (posframe-telescope--cancel-preview-timer)
+    (posframe-telescope--cancel-search-timer)
     (remove-hook 'window-size-change-functions
                  #'posframe-telescope--on-frame-resize)
     (when (buffer-live-p (get-buffer posframe-telescope--buffer-input))
@@ -969,7 +1249,8 @@ frame's GTK widget instead."
 
 (defun posframe-telescope--input-show
     (prompt completions-func cmd &optional preview-func
-            omit-completions preview-line-numbers-p rank-func)
+            omit-completions preview-line-numbers-p rank-func
+            dynamic-completions-func)
   "Show the picker with PROMPT, COMPLETIONS-FUNC, and CMD.
 COMPLETIONS-FUNC is either a function returning a list of candidate strings
 or a list directly.  CMD is called with the selected candidate on acceptance.
@@ -979,21 +1260,31 @@ When OMIT-COMPLETIONS is non-nil, show only the input and preview panes.
 When PREVIEW-LINE-NUMBERS-P is non-nil, show line numbers in the preview.
 Optional RANK-FUNC replaces `posframe-telescope--rank-candidates' when
 non-nil; it receives QUERY and the candidate list and returns ranked
-\(CANDIDATE . POSITIONS) entries."
+\(CANDIDATE . POSITIONS) entries.
+When DYNAMIC-COMPLETIONS-FUNC is non-nil, it is called with the current
+query on every changed input and returns the candidate list for that query."
   (when posframe-telescope--session
     (posframe-telescope--close))
   (let* ((parent-frame (selected-frame))
          (parent-window (selected-window))
          (parent-buffer (current-buffer))
          (layout (posframe-telescope--compute-layout parent-frame omit-completions))
-         (candidates (if (functionp completions-func)
-                         (funcall completions-func)
-                       completions-func))
+         (candidates (if dynamic-completions-func
+                         (funcall dynamic-completions-func "")
+                       (if (functionp completions-func)
+                           (funcall completions-func)
+                         completions-func)))
+         (all-ranked (mapcar (lambda (c) (cons c nil)) candidates))
          (session (posframe-telescope--make-session
                    :prompt (or prompt "> ")
                    :candidates candidates
-                   :ranked (mapcar (lambda (c) (cons c nil)) candidates)
+                   :ranked all-ranked
+                   :all-ranked all-ranked
+                   :candidate-index
+                   (unless rank-func
+                     (posframe-telescope--build-candidate-index candidates))
                    :completions-fn completions-func
+                   :dynamic-completions-fn dynamic-completions-func
                    :rank-fn rank-func
                    :preview-fn preview-func
                    :action-fn cmd
@@ -1062,6 +1353,7 @@ non-nil; it receives QUERY and the candidate list and returns ranked
   (interactive)
   (let ((session posframe-telescope--session))
     (when session
+      (posframe-telescope--flush-pending-search)
       (let* ((count (length (posframe-telescope--session-ranked session)))
              (next (posframe-telescope--clamp-index
                     (1+ (posframe-telescope--session-index session))
@@ -1075,6 +1367,7 @@ non-nil; it receives QUERY and the candidate list and returns ranked
   (interactive)
   (let ((session posframe-telescope--session))
     (when session
+      (posframe-telescope--flush-pending-search)
       (let* ((count (length (posframe-telescope--session-ranked session)))
              (prev (posframe-telescope--clamp-index
                     (1- (posframe-telescope--session-index session))
@@ -1088,6 +1381,7 @@ non-nil; it receives QUERY and the candidate list and returns ranked
   (interactive)
   (let ((session posframe-telescope--session))
     (when session
+      (posframe-telescope--flush-pending-search)
       (setf (posframe-telescope--session-result session)
             (posframe-telescope--current-candidate))
       (setf (posframe-telescope--session-aborted-p session) nil)
@@ -1112,12 +1406,14 @@ non-nil; it receives QUERY and the candidate list and returns ranked
 (defun posframe-telescope-complete ()
   "Replace the current query with the selected candidate."
   (interactive)
-  (let ((session posframe-telescope--session)
-        (cand (posframe-telescope--current-candidate)))
-    (when (and session cand)
-      (let ((start (posframe-telescope--session-prompt-end session)))
-        (delete-region start (point-max))
-        (insert cand)))))
+  (let ((session posframe-telescope--session))
+    (when session
+      (posframe-telescope--flush-pending-search)
+      (let ((cand (posframe-telescope--current-candidate)))
+        (when cand
+          (let ((start (posframe-telescope--session-prompt-end session)))
+            (delete-region start (point-max))
+            (insert cand)))))))
 
 (defun posframe-telescope-preview-scroll-down ()
   "Scroll the preview posframe window down."
@@ -1365,16 +1661,42 @@ line number.  Otherwise fall back to the standard fuzzy ranking."
 
 ;;;###autoload
 (defun posframe-telescope-find-file (&optional directory)
-  "Find and open a file or directory under DIRECTORY using posframe."
+  "Find and open a file or directory under DIRECTORY using posframe.
+Complete paths lazily like `find-file': only the immediate entries of
+the directory selected by the query's directory part are listed."
   (interactive)
   (let ((root (expand-file-name (or directory (posframe-telescope--resolve-search-dir)))))
     (posframe-telescope--input-show
      "Find file: "
-     (lambda () (posframe-telescope--get-path-candidates root))
+     (lambda () (posframe-telescope--lazy-file-candidates root ""))
      (lambda (choice)
        (let ((target (expand-file-name choice root)))
          (if (file-directory-p target)
              (posframe-telescope-find-file target)
+           (find-file target))))
+     (lambda (choice)
+       (posframe-telescope--read-file-preview (expand-file-name choice root)))
+     nil nil nil
+     (lambda (query)
+       (posframe-telescope--lazy-file-candidates root query)))))
+
+;;;###autoload
+(defun posframe-telescope-find-file-recursively (&optional directory)
+  "Find a file recursively under DIRECTORY or the current project.
+When DIRECTORY is nil, search from the current project root if there is
+one, otherwise from `default-directory'."
+  (interactive)
+  (let ((root (expand-file-name
+               (or directory
+                   (posframe-telescope--project-root)
+                   default-directory))))
+    (posframe-telescope--input-show
+     "Find file recursively: "
+     (lambda () (posframe-telescope--get-path-candidates root))
+     (lambda (choice)
+       (let ((target (expand-file-name choice root)))
+         (if (file-directory-p target)
+             (posframe-telescope-find-file-recursively target)
            (find-file target))))
      (lambda (choice)
        (posframe-telescope--read-file-preview (expand-file-name choice root))))))

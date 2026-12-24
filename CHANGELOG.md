@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Hidden files and directories are included in file search by default, with
+  `posframe-telescope-include-hidden` to opt out.
+- `posframe-telescope-ignored-directories` for excluding directories by base
+  name at any depth.
+- `posframe-telescope-find-file-recursively` for recursive project-wide file
+  search.
+
+### Changed
+
+- `posframe-telescope-find-file` now completes paths lazily like Emacs's
+  `find-file`, listing only the directory selected by the query path instead
+  of recursively scanning the entire tree.
+- File discovery now traverses each directory once instead of scanning the
+  tree separately for files and subdirectories.
+- Candidate ranking precomputes lowercase paths and query tokens, defers
+  highlight-position calculation to visible rows, and batches rapid input
+  changes with `posframe-telescope-search-debounce`.
+
+### Fixed
+
+- Unreadable directories no longer abort candidate discovery for the rest of
+  the tree.
+
 ## [0.1.0] - 2026-12-24
 
 ### Added

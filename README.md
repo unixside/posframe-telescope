@@ -38,6 +38,7 @@ Or with `use-package`:
   :load-path "/path/to/posframe-telescope"
   :commands (posframe-telescope-mode
              posframe-telescope-find-file
+             posframe-telescope-find-file-recursively
              posframe-telescope-recent-files
              posframe-telescope-switch-to-buffer
              posframe-telescope-describe-variable
@@ -67,7 +68,8 @@ You can also invoke any command directly, even without enabling the mode.
 
 | Command | Description |
 | --- | --- |
-| `posframe-telescope-find-file` | Find and open a file or directory recursively from the current directory (or project root). Selecting a directory reopens the picker inside it. |
+| `posframe-telescope-find-file` | Find and open a file or directory using lazy path completion. Only the immediate entries of the directory selected by the query path are listed. Selecting a directory reopens the picker inside it. |
+| `posframe-telescope-find-file-recursively` | Recursively search the current project (or `default-directory` when not in a project) for files and directories. Selecting a directory reopens the picker inside it. |
 | `posframe-telescope-recent-files` | Open a recently visited file from `recentf-list`. |
 | `posframe-telescope-switch-to-buffer` | Switch to an open buffer with a live preview. |
 | `posframe-telescope-describe-variable` | Browse and describe Emacs variables with a live preview. |
@@ -109,10 +111,23 @@ When `posframe-telescope-mode` is active:
 - Matching is smart-case: lowercase queries ignore case, while queries
   containing uppercase characters are case-sensitive.
 - Exact and substring matches are ranked above scattered fuzzy matches.
+- Candidate paths are indexed once per picker session, queries are parsed
+  once per update, and highlight positions are computed only for visible
+  rows. Input changes are debounced by `posframe-telescope-search-debounce`.
 
-File discovery skips hidden directories and directories matching
-`posframe-telescope-ignore-patterns` (`.git`, `node_modules`, and `__pycache__`
-by default).
+`posframe-telescope-find-file` completes paths lazily, like Emacs's
+`find-file`: a query such as `src/ma` lists `src` only and filters its
+immediate entries. It never recursively scans the home directory or project
+tree. Hidden entries are included in the listed directory by default; set
+`posframe-telescope-include-hidden` to `nil` to skip them.
+
+`posframe-telescope-find-file-recursively` retains recursive discovery for
+projects. It traverses each directory once, includes hidden entries according
+to `posframe-telescope-include-hidden`, and prunes directories by base name
+through `posframe-telescope-ignored-directories` or by full-path regexps
+through `posframe-telescope-ignore-patterns`. Unreadable directories are
+skipped without aborting the rest of the search, and symlinked directories
+are listed without being traversed.
 
 ## Preview pane
 
@@ -143,8 +158,11 @@ RET`.
 | `posframe-telescope-max-displayed-candidates` | `200` | Maximum number of candidate lines rendered in the completions pane. |
 | `posframe-telescope-preview-max-bytes` | `102400` | Maximum number of bytes loaded into the file preview buffer. |
 | `posframe-telescope-preview-debounce` | `0.05` | Delay in seconds before refreshing the preview. |
-| `posframe-telescope-ignore-patterns` | `("/\\.git/" "/node_modules/" "/__pycache__/")` | Regexps matching directories excluded from file search. |
-| `posframe-telescope-use-project-root` | `nil` | When non-nil, `posframe-telescope-find-file` starts from the project root. |
+| `posframe-telescope-search-debounce` | `0.03` | Delay in seconds before re-ranking candidates after input changes; `0` ranks synchronously. |
+| `posframe-telescope-ignore-patterns` | `("/\\.git/" "/node_modules/" "/__pycache__/")` | Regexps matching directory paths excluded from file search. |
+| `posframe-telescope-ignored-directories` | `(".git" ".hg" ".svn" "node_modules" "__pycache__")` | Directory base names excluded from file search at any depth. |
+| `posframe-telescope-include-hidden` | `t` | Include hidden files and directories in file search. |
+| `posframe-telescope-use-project-root` | `nil` | When non-nil, `posframe-telescope-find-file` starts its lazy path completion at the project root. |
 
 ### Faces
 
@@ -176,4 +194,4 @@ emacs -Q --batch -L . -L /path/to/posframe \
 ```
 
 If `posframe` is installed via `package.el` or `straight.el`, use its directory
-as the second `-L` path. All 18 tests should pass.
+as the second `-L` path. All 26 tests should pass.
