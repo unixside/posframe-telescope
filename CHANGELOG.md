@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `posframe-telescope-find-file` accepts a non-existent file path and opens
+  it as a new file, matching Emacs's `find-file` behavior.
+- Emulated input cursor with consistent blinking and a customizable
+  `posframe-telescope-cursor` face, controlled by
+  `posframe-telescope-use-emulated-cursor`.
+
 ## [0.2.0] - 2026-12-24
 
 ### Added

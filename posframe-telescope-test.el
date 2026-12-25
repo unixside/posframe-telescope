@@ -146,6 +146,199 @@
         (kill-buffer comp-name))
       (delete-directory root t))))
 
+(ert-deftest posframe-telescope-test-accept-raw-input ()
+  "Check raw query acceptance fallback and candidate precedence."
+  (let* ((input-name (generate-new-buffer-name " *posframe-input-test*"))
+         (input (get-buffer-create input-name))
+         (posframe-telescope--buffer-input input-name)
+         (session (posframe-telescope--make-session
+                   :prompt "> "
+                   :prompt-end 3
+                   :ranked nil
+                   :accept-raw-input-p t))
+         (posframe-telescope--session session))
+    (unwind-protect
+        (progn
+          (with-current-buffer input
+            (insert "> new.txt"))
+          (should (equal (posframe-telescope--accept-result) "new.txt"))
+          (with-current-buffer input
+            (erase-buffer)
+            (insert "> newdir/"))
+          (should-not (posframe-telescope--accept-result))
+          (with-current-buffer input
+            (erase-buffer)
+            (insert ">   "))
+          (should-not (posframe-telescope--accept-result))
+          (with-current-buffer input
+            (erase-buffer)
+            (insert "> REA"))
+          (setf (posframe-telescope--session-ranked session)
+                '(("README.md" . nil)))
+          (should (equal (posframe-telescope--accept-result) "README.md"))
+          (setf (posframe-telescope--session-ranked session) nil)
+          (setf (posframe-telescope--session-accept-raw-input-p session) nil)
+          (with-current-buffer input
+            (erase-buffer)
+            (insert "> new.txt"))
+          (should-not (posframe-telescope--accept-result)))
+      (kill-buffer input))))
+
+(ert-deftest posframe-telescope-test-find-file-raw-input ()
+  "Check find-file enables raw input and opens new paths or directories."
+  (let* ((root (make-temp-file "posframe-telescope-test-" t))
+         (sub (expand-file-name "sub" root))
+         captured opened reopened)
+    (make-directory sub)
+    (unwind-protect
+        (progn
+          (cl-letf (((symbol-function 'posframe-telescope--input-show)
+                     (lambda (&rest args) (setq captured args))))
+            (posframe-telescope-find-file root))
+          (should (eq (nth 8 captured) t))
+          (cl-letf (((symbol-function 'find-file)
+                     (lambda (path &rest _) (setq opened path))))
+            (funcall (nth 2 captured) "new.txt"))
+          (should (equal opened (expand-file-name "new.txt" root)))
+          (cl-letf (((symbol-function 'posframe-telescope-find-file)
+                     (lambda (&optional directory)
+                       (setq reopened directory))))
+            (funcall (nth 2 captured) "sub/"))
+          (should (equal reopened (expand-file-name "sub/" root))))
+      (delete-directory root t))))
+
+(ert-deftest posframe-telescope-test-emulated-cursor-native-settings ()
+  "Check native cursor settings when emulation is enabled or disabled."
+  (let ((buf (get-buffer-create (generate-new-buffer-name " *posframe-mode-test*"))))
+    (unwind-protect
+        (progn
+          (with-current-buffer buf
+            (let ((posframe-telescope-use-emulated-cursor t))
+              (posframe-telescope-input-mode)
+              (should-not cursor-type)))
+          (with-current-buffer buf
+            (let ((posframe-telescope-use-emulated-cursor nil))
+              (posframe-telescope-input-mode)
+              (should (eq cursor-type 'bar))))
+          (let* ((posframe-telescope-use-emulated-cursor t)
+                 (override (plist-get
+                            (posframe-telescope--base-frame-params t)
+                            :override-parameters)))
+            (should (assq 'cursor-type override))
+            (should-not (cdr (assq 'cursor-type override))))
+          (let* ((posframe-telescope-use-emulated-cursor nil)
+                 (override (plist-get
+                            (posframe-telescope--base-frame-params t)
+                            :override-parameters)))
+            (should (eq (cdr (assq 'cursor-type override)) 'bar))))
+      (when (buffer-live-p buf)
+        (kill-buffer buf)))))
+
+(ert-deftest posframe-telescope-test-emulated-cursor-overlay ()
+  "Check emulated cursor placement, blinking, and cleanup on close."
+  (let* ((input-name (generate-new-buffer-name " *posframe-input-test*"))
+         (comp-name (generate-new-buffer-name " *posframe-completions-test*"))
+         (preview-name (generate-new-buffer-name " *posframe-preview-test*"))
+         (input (get-buffer-create input-name))
+         (posframe-telescope--buffer-input input-name)
+         (posframe-telescope--buffer-completions comp-name)
+         (posframe-telescope--buffer-preview preview-name)
+         (session (posframe-telescope--make-session
+                   :prompt "> "
+                   :prompt-end 3
+                   :active-p t))
+         (posframe-telescope--session session)
+         (posframe-telescope-use-emulated-cursor t)
+         (blink-cursor-mode nil))
+    (unwind-protect
+        (progn
+          (with-current-buffer input
+            (insert "> main")
+            (goto-char 4)
+            (posframe-telescope--cursor-render)
+            (let ((ov (posframe-telescope--session-cursor-overlay session)))
+              (should (overlayp ov))
+              (should (= (overlay-start ov) 4))
+              (should (= (overlay-end ov) 5))
+              (should (eq (overlay-get ov 'face)
+                          'posframe-telescope-cursor))
+              (should-not (overlay-get ov 'after-string)))
+            (setf (posframe-telescope--session-cursor-visible-p session) nil)
+            (posframe-telescope--cursor-render)
+            (should-not (overlay-get
+                         (posframe-telescope--session-cursor-overlay session)
+                         'face))
+            (setf (posframe-telescope--session-cursor-visible-p session) t)
+            (goto-char (point-max))
+            (posframe-telescope--cursor-render)
+            (let* ((ov (posframe-telescope--session-cursor-overlay session))
+                   (after (overlay-get ov 'after-string)))
+              (should (= (overlay-start ov) (point-max)))
+              (should (= (overlay-end ov) (point-max)))
+              (should-not (overlay-get ov 'face))
+              (should (stringp after))
+              (should (eq (get-text-property 0 'face after)
+                          'posframe-telescope-cursor))
+              (setf (posframe-telescope--session-cursor-visible-p session) nil)
+              (posframe-telescope--cursor-render)
+              (should-not (overlay-get ov 'after-string))))
+          (cl-letf (((symbol-function 'posframe-delete-frame)
+                     (lambda (&rest _) nil)))
+            (posframe-telescope--close))
+          (should-not posframe-telescope--session)
+          (should-not (overlay-buffer
+                       (posframe-telescope--session-cursor-overlay session))))
+      (when (and (overlayp (posframe-telescope--session-cursor-overlay session))
+                 (overlay-buffer
+                  (posframe-telescope--session-cursor-overlay session)))
+        (delete-overlay
+         (posframe-telescope--session-cursor-overlay session)))
+      (when (get-buffer input-name)
+        (kill-buffer input-name))
+      (when (get-buffer comp-name)
+        (kill-buffer comp-name))
+      (when (get-buffer preview-name)
+        (kill-buffer preview-name)))))
+
+(ert-deftest posframe-telescope-test-emulated-cursor-timer ()
+  "Check emulated cursor blink timer scheduling, toggling, and cancellation."
+  (let* ((session (posframe-telescope--make-session :active-p t))
+         (posframe-telescope--session session)
+         (posframe-telescope-use-emulated-cursor t)
+         (blink-cursor-mode t)
+         (blink-cursor-interval 0.5)
+         (scheduled 0)
+         (cancelled nil)
+         (timer-callback nil))
+    (cl-letf (((symbol-function 'run-with-timer)
+               (lambda (delay repeat function &rest args)
+                 (setq scheduled (1+ scheduled)
+                       timer-callback function)
+                 (should (= delay 0.5))
+                 (should (= repeat 0.5))
+                 (should (eq (car args) session))
+                 'fake-cursor-timer))
+              ((symbol-function 'cancel-timer)
+               (lambda (timer) (setq cancelled timer)))
+              ((symbol-function 'posframe-telescope--cursor-render)
+               (lambda () nil)))
+      (setf (posframe-telescope--session-cursor-visible-p session) nil)
+      (posframe-telescope--cursor-reset-blink)
+      (should (posframe-telescope--session-cursor-visible-p session))
+      (should (= scheduled 1))
+      (should (eq (posframe-telescope--session-cursor-timer session)
+                  'fake-cursor-timer))
+      (funcall timer-callback session)
+      (should-not (posframe-telescope--session-cursor-visible-p session))
+      (posframe-telescope--cursor-reset-blink)
+      (should (eq cancelled 'fake-cursor-timer))
+      (should (posframe-telescope--session-cursor-visible-p session))
+      (should (= scheduled 2))
+      (setq cancelled nil)
+      (posframe-telescope--cancel-cursor-timer)
+      (should (eq cancelled 'fake-cursor-timer))
+      (should-not (posframe-telescope--session-cursor-timer session)))))
+
 (ert-deftest posframe-telescope-test-unreadable-directory-preserves-candidates ()
   "Check an unreadable branch does not discard the rest of the scan."
   (let* ((root (make-temp-file "posframe-telescope-unreadable-" t))

@@ -68,7 +68,7 @@ You can also invoke any command directly, even without enabling the mode.
 
 | Command | Description |
 | --- | --- |
-| `posframe-telescope-find-file` | Find and open a file or directory using lazy path completion. Only the immediate entries of the directory selected by the query path are listed. Selecting a directory reopens the picker inside it. |
+| `posframe-telescope-find-file` | Find and open a file or directory using lazy path completion. Only the immediate entries of the directory selected by the query path are listed. Selecting a directory reopens the picker inside it. Accepting a non-existent file path opens a new buffer for it, like `find-file`. |
 | `posframe-telescope-find-file-recursively` | Recursively search the current project (or `default-directory` when not in a project) for files and directories. Selecting a directory reopens the picker inside it. |
 | `posframe-telescope-recent-files` | Open a recently visited file from `recentf-list`. |
 | `posframe-telescope-switch-to-buffer` | Switch to an open buffer with a live preview. |
@@ -118,7 +118,9 @@ When `posframe-telescope-mode` is active:
 `posframe-telescope-find-file` completes paths lazily, like Emacs's
 `find-file`: a query such as `src/ma` lists `src` only and filters its
 immediate entries. It never recursively scans the home directory or project
-tree. Hidden entries are included in the listed directory by default; set
+tree. Accepting a path that does not exist opens a new buffer for that file
+through `find-file`, so the file is created on disk when saved. Hidden
+entries are included in the listed directory by default; set
 `posframe-telescope-include-hidden` to `nil` to skip them.
 
 `posframe-telescope-find-file-recursively` retains recursive discovery for
@@ -159,6 +161,7 @@ RET`.
 | `posframe-telescope-preview-max-bytes` | `102400` | Maximum number of bytes loaded into the file preview buffer. |
 | `posframe-telescope-preview-debounce` | `0.05` | Delay in seconds before refreshing the preview. |
 | `posframe-telescope-search-debounce` | `0.03` | Delay in seconds before re-ranking candidates after input changes; `0` ranks synchronously. |
+| `posframe-telescope-use-emulated-cursor` | `t` | Draw an emulated cursor in the input pane; set to `nil` to use the native cursor. |
 | `posframe-telescope-ignore-patterns` | `("/\\.git/" "/node_modules/" "/__pycache__/")` | Regexps matching directory paths excluded from file search. |
 | `posframe-telescope-ignored-directories` | `(".git" ".hg" ".svn" "node_modules" "__pycache__")` | Directory base names excluded from file search at any depth. |
 | `posframe-telescope-include-hidden` | `t` | Include hidden files and directories in file search. |
@@ -172,6 +175,7 @@ RET`.
 - `posframe-telescope-selection`
 - `posframe-telescope-match`
 - `posframe-telescope-counter`
+- `posframe-telescope-cursor`
 - `posframe-telescope-preview-highlight`
 
 ## Notes on PGTK/Wayland
@@ -194,4 +198,4 @@ emacs -Q --batch -L . -L /path/to/posframe \
 ```
 
 If `posframe` is installed via `package.el` or `straight.el`, use its directory
-as the second `-L` path. All 26 tests should pass.
+as the second `-L` path. All 31 tests should pass.

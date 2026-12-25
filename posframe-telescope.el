@@ -109,6 +109,13 @@ Set to 0 to rank synchronously on every input change."
   :type 'number
   :group 'posframe-telescope)
 
+(defcustom posframe-telescope-use-emulated-cursor t
+  "When non-nil, draw an emulated cursor in the input posframe.
+The cursor follows point and blinks according to `blink-cursor-mode' and
+`blink-cursor-interval'."
+  :type 'boolean
+  :group 'posframe-telescope)
+
 (defcustom posframe-telescope-ignore-patterns
   '("/\\.git/" "/node_modules/" "/__pycache__/")
   "List of regular expressions matching directories excluded from file search.
@@ -169,6 +176,11 @@ or `posframe-telescope-ignore-patterns'."
   "Face applied to the match count indicator in the input posframe."
   :group 'posframe-telescope-faces)
 
+(defface posframe-telescope-cursor
+  '((t :inherit cursor))
+  "Face used for the emulated cursor in the input posframe."
+  :group 'posframe-telescope-faces)
+
 (defface posframe-telescope-preview-highlight
   '((t :inherit highlight :extend t))
   "Face used to highlight a target line inside the preview posframe."
@@ -205,6 +217,7 @@ or `posframe-telescope-ignore-patterns'."
   rank-fn
   preview-fn
   action-fn
+  accept-raw-input-p
   parent-frame
   parent-window
   parent-buffer
@@ -217,6 +230,9 @@ or `posframe-telescope-ignore-patterns'."
   result
   aborted-p
   counter-overlay
+  cursor-overlay
+  cursor-timer
+  (cursor-visible-p t)
   preview-overlay)
 
 (defvar posframe-telescope--session nil
@@ -250,7 +266,7 @@ or `posframe-telescope-ignore-patterns'."
   "Major mode for the `posframe-telescope' input posframe buffer."
   (setq-local mode-line-format nil)
   (setq-local header-line-format nil)
-  (setq-local cursor-type 'bar)
+  (setq-local cursor-type (unless posframe-telescope-use-emulated-cursor 'bar))
   (setq-local truncate-lines t)
   (buffer-disable-undo))
 
@@ -779,7 +795,11 @@ When ACCEPT-FOCUS is non-nil, allow the child frame to receive keyboard focus."
           :lines-truncate t
           :accept-focus accept-focus
           :override-parameters `((no-other-frame . t)
-                                 (cursor-type . ,(if accept-focus 'bar nil))))))
+                                 (cursor-type
+                                  . ,(if (and accept-focus
+                                              (not posframe-telescope-use-emulated-cursor))
+                                         'bar
+                                       nil))))))
 
 (defun posframe-telescope--apply-frame-style-and-geometry (frame geom)
   "Apply exact pixel geometry from GEOM and matching fringe color to FRAME."
@@ -1181,12 +1201,84 @@ Line numbers are shown when the active session enables them."
                nil
                #'posframe-telescope--refresh-preview-now))))))
 
+;;; Emulated input cursor
+
+(defun posframe-telescope--cancel-cursor-timer ()
+  "Cancel any pending emulated-cursor blink timer on the active session."
+  (when-let* ((session posframe-telescope--session)
+              (timer (posframe-telescope--session-cursor-timer session)))
+    (cancel-timer timer)
+    (setf (posframe-telescope--session-cursor-timer session) nil)))
+
+(defun posframe-telescope--cursor-render ()
+  "Render the emulated input cursor at point for the active session."
+  (let ((session posframe-telescope--session)
+        (buf (get-buffer posframe-telescope--buffer-input)))
+    (when (and session
+               (posframe-telescope--session-active-p session)
+               (buffer-live-p buf)
+               posframe-telescope-use-emulated-cursor)
+      (with-current-buffer buf
+        (let* ((start (max (point-min)
+                           (posframe-telescope--session-prompt-end session)))
+               (pos (max start (point)))
+               (at-end (>= pos (point-max)))
+               (visible (posframe-telescope--session-cursor-visible-p session))
+               (ov (posframe-telescope--session-cursor-overlay session)))
+          (unless (and (overlayp ov) (eq (overlay-buffer ov) (current-buffer)))
+            (when (overlayp ov)
+              (delete-overlay ov))
+            (setq ov (make-overlay pos pos (current-buffer) t t))
+            (overlay-put ov 'priority 1000)
+            (setf (posframe-telescope--session-cursor-overlay session) ov))
+          (if at-end
+              (progn
+                (move-overlay ov pos pos (current-buffer))
+                (overlay-put ov 'face nil)
+                (overlay-put ov 'after-string
+                             (when visible
+                               (propertize " " 'face
+                                           'posframe-telescope-cursor))))
+            (move-overlay ov pos (min (point-max) (1+ pos))
+                          (current-buffer))
+            (overlay-put ov 'after-string nil)
+            (overlay-put ov 'face
+                         (when visible 'posframe-telescope-cursor))))))))
+
+(defun posframe-telescope--cursor-blink (session)
+  "Toggle the emulated cursor visibility for SESSION."
+  (when (and (eq session posframe-telescope--session)
+             (posframe-telescope--session-active-p session))
+    (setf (posframe-telescope--session-cursor-visible-p session)
+          (not (posframe-telescope--session-cursor-visible-p session)))
+    (posframe-telescope--cursor-render)))
+
+(defun posframe-telescope--cursor-reset-blink ()
+  "Show the emulated cursor and restart its blink timer."
+  (let ((session posframe-telescope--session))
+    (when (and session
+               (posframe-telescope--session-active-p session)
+               posframe-telescope-use-emulated-cursor)
+      (setf (posframe-telescope--session-cursor-visible-p session) t)
+      (posframe-telescope--cursor-render)
+      (posframe-telescope--cancel-cursor-timer)
+      (when (and (bound-and-true-p blink-cursor-mode)
+                 (numberp blink-cursor-interval)
+                 (> blink-cursor-interval 0))
+        (setf (posframe-telescope--session-cursor-timer session)
+              (run-with-timer
+               blink-cursor-interval
+               blink-cursor-interval
+               #'posframe-telescope--cursor-blink
+               session))))))
+
 ;;; Input buffer hooks and lifecycle
 
 (defun posframe-telescope--on-input-change (_beg _end _len)
   "Handle edits inside the input posframe buffer."
   (let ((session posframe-telescope--session))
     (when (and session (posframe-telescope--session-active-p session))
+      (posframe-telescope--cursor-reset-blink)
       (posframe-telescope--schedule-search)
       (posframe-telescope--schedule-preview))))
 
@@ -1197,7 +1289,8 @@ Line numbers are shown when the active session enables them."
       (let ((start (posframe-telescope--session-prompt-end session)))
         (when (< (point) start)
           (goto-char start)))
-      (posframe-telescope--update-counter))))
+      (posframe-telescope--update-counter)
+      (posframe-telescope--cursor-reset-blink))))
 
 (defun posframe-telescope--focus-parent-frame (frame)
   "Restore input focus to parent FRAME.
@@ -1216,6 +1309,7 @@ frame's GTK widget instead."
   (let ((session posframe-telescope--session))
     (posframe-telescope--cancel-preview-timer)
     (posframe-telescope--cancel-search-timer)
+    (posframe-telescope--cancel-cursor-timer)
     (remove-hook 'window-size-change-functions
                  #'posframe-telescope--on-frame-resize)
     (when (buffer-live-p (get-buffer posframe-telescope--buffer-input))
@@ -1224,6 +1318,8 @@ frame's GTK widget instead."
         (remove-hook 'post-command-hook #'posframe-telescope--on-post-command t)))
     (when (and session (overlayp (posframe-telescope--session-counter-overlay session)))
       (delete-overlay (posframe-telescope--session-counter-overlay session)))
+    (when (and session (overlayp (posframe-telescope--session-cursor-overlay session)))
+      (delete-overlay (posframe-telescope--session-cursor-overlay session)))
     (when (and session (overlayp (posframe-telescope--session-preview-overlay session)))
       (delete-overlay (posframe-telescope--session-preview-overlay session)))
     (let ((parent-frame (and session
@@ -1250,7 +1346,7 @@ frame's GTK widget instead."
 (defun posframe-telescope--input-show
     (prompt completions-func cmd &optional preview-func
             omit-completions preview-line-numbers-p rank-func
-            dynamic-completions-func)
+            dynamic-completions-func accept-raw-input)
   "Show the picker with PROMPT, COMPLETIONS-FUNC, and CMD.
 COMPLETIONS-FUNC is either a function returning a list of candidate strings
 or a list directly.  CMD is called with the selected candidate on acceptance.
@@ -1262,7 +1358,9 @@ Optional RANK-FUNC replaces `posframe-telescope--rank-candidates' when
 non-nil; it receives QUERY and the candidate list and returns ranked
 \(CANDIDATE . POSITIONS) entries.
 When DYNAMIC-COMPLETIONS-FUNC is non-nil, it is called with the current
-query on every changed input and returns the candidate list for that query."
+query on every changed input and returns the candidate list for that query.
+When ACCEPT-RAW-INPUT is non-nil, accepting with no matching candidate uses
+the non-blank query itself, unless it ends with a slash."
   (when posframe-telescope--session
     (posframe-telescope--close))
   (let* ((parent-frame (selected-frame))
@@ -1288,6 +1386,7 @@ query on every changed input and returns the candidate list for that query."
                    :rank-fn rank-func
                    :preview-fn preview-func
                    :action-fn cmd
+                   :accept-raw-input-p accept-raw-input
                    :parent-frame parent-frame
                    :parent-window parent-window
                    :parent-buffer parent-buffer
@@ -1329,6 +1428,7 @@ query on every changed input and returns the candidate list for that query."
                       #'posframe-telescope--on-frame-resize)
             (posframe-telescope--preview-show)
             (posframe-telescope--update-counter)
+            (posframe-telescope--cursor-reset-blink)
             (when (frame-live-p input-frame)
               (select-frame-set-input-focus input-frame)
               (select-window (frame-root-window input-frame)))
@@ -1376,6 +1476,19 @@ query on every changed input and returns the candidate list for that query."
         (posframe-telescope--completions-update)
         (posframe-telescope--schedule-preview)))))
 
+(defun posframe-telescope--accept-result ()
+  "Return the candidate selected for acceptance, or nil.
+Sessions with `accept-raw-input-p' fall back to the non-blank query when
+nothing matches, except for queries ending in a slash."
+  (let ((session posframe-telescope--session))
+    (or (posframe-telescope--current-candidate)
+        (when (and session
+                   (posframe-telescope--session-accept-raw-input-p session))
+          (let ((query (posframe-telescope--current-query)))
+            (when (and (not (string-blank-p query))
+                       (not (string-suffix-p "/" query)))
+              query))))))
+
 (defun posframe-telescope-accept ()
   "Accept the currently selected candidate and exit the picker."
   (interactive)
@@ -1383,7 +1496,7 @@ query on every changed input and returns the candidate list for that query."
     (when session
       (posframe-telescope--flush-pending-search)
       (setf (posframe-telescope--session-result session)
-            (posframe-telescope--current-candidate))
+            (posframe-telescope--accept-result))
       (setf (posframe-telescope--session-aborted-p session) nil)
       (exit-recursive-edit))))
 
@@ -1663,7 +1776,8 @@ line number.  Otherwise fall back to the standard fuzzy ranking."
 (defun posframe-telescope-find-file (&optional directory)
   "Find and open a file or directory under DIRECTORY using posframe.
 Complete paths lazily like `find-file': only the immediate entries of
-the directory selected by the query's directory part are listed."
+the directory selected by the query's directory part are listed.  Accepting
+a non-existent file path opens a new buffer for it like `find-file'."
   (interactive)
   (let ((root (expand-file-name (or directory (posframe-telescope--resolve-search-dir)))))
     (posframe-telescope--input-show
@@ -1678,7 +1792,8 @@ the directory selected by the query's directory part are listed."
        (posframe-telescope--read-file-preview (expand-file-name choice root)))
      nil nil nil
      (lambda (query)
-       (posframe-telescope--lazy-file-candidates root query)))))
+       (posframe-telescope--lazy-file-candidates root query))
+     t)))
 
 ;;;###autoload
 (defun posframe-telescope-find-file-recursively (&optional directory)
